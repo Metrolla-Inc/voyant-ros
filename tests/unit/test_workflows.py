@@ -65,4 +65,21 @@ def test_no_overwrite_check_comes_before_the_push():
     names = [s.get("name", "") for s in doc["jobs"]["build-and-push"]["steps"]]
     assert names.index("Compute the image tag from the git tag") < \
         names.index("Refuse to overwrite an existing image tag") < \
-        names.index("Build and push Docker image for amd64")
+        names.index("Build and push the image for amd64 and arm64")
+
+
+def test_both_platforms_pull_requests_natively_and_tags_under_qemu():
+    """From v1.0.1-metrolla.2 (owner, 29 Nov 2026: arm64 in the 2.3.0 beta): a pull request builds each platform on
+    its own runner (linux/arm64 on ubuntu-24.04-arm, where the shim is compiled natively); a tag builds both in one
+    index under QEMU and records each platform's manifest digest."""
+    doc = yaml.safe_load(WORKFLOW.read_text())
+    pr = doc["jobs"]["build"]
+    assert pr["strategy"]["matrix"]["include"] == [
+        {"platform": "linux/amd64", "runner": "ubuntu-24.04"}, {"platform": "linux/arm64", "runner": "ubuntu-24.04-arm"}]
+    assert pr["runs-on"] == "${{ matrix.runner }}"
+    tag_steps = doc["jobs"]["build-and-push"]["steps"]
+    names = [s.get("name", "") for s in tag_steps]
+    assert names.index("Set up QEMU (linux/arm64)") < names.index("Set up Docker Buildx")
+    build = next(s for s in tag_steps if s.get("id") == "build")
+    assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert 'docker buildx imagetools inspect --raw "$IMAGE@$DIGEST"' in WORKFLOW.read_text()

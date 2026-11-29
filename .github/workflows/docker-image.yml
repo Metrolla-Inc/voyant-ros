@@ -6,9 +6,12 @@ name: Docker Build and Push
 # Images are pushed for version tags only (v*), never for a branch or a pull request, and a tag
 # that already exists in the registry is never overwritten (tags are immutable). The image is
 # built from the tagged commit. Pull requests build the same image without logging in and without
-# pushing. linux/amd64 only: voyant-api's arm64 voyant-api-dev package (0.4.4, and still 1.0.1) ships its C++
-# client libraries (in 1.0.1 libcarbon_client_cpp.a, libcarbon_config.a, ...) built for x86-64, so
-# the driver cannot link for arm64 (docs/VENDOR_DIFF.md).
+# pushing. linux/amd64 and linux/arm64 in one index from v1.0.1-metrolla.2 (owner, 29 Nov 2026: arm64 in the
+# 2.3.0 beta). voyant-api's arm64 voyant-api-dev package (0.4.4, and still 1.0.1) ships its four C++ client
+# libraries built for x86-64 (docs/VENDOR_DIFF.md), so on arm64 the Dockerfile builds them from the package's
+# headers (voyant-sdk-shim/, clean-room; proven byte for byte against Voyant's own on the SDK recordings).
+# Pull requests build each platform natively (linux/arm64 on GitHub's ubuntu-24.04-arm), as rslidar_sdk does;
+# a tag builds both under QEMU in one job and records each platform's manifest digest.
 # LICENCE: the image contains Voyant's proprietary voyant-api (binary only), redistributed with
 # Voyant's written consent (owner, 22 Nov 2026); its copyright notice stays in the image
 # (/usr/share/doc/voyant-api/copyright).
@@ -31,9 +34,17 @@ permissions:
 
 jobs:
   build:
-    name: build linux/amd64 (pull request, not pushed)
+    name: build ${{ matrix.platform }} (pull request, not pushed)
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - name: Checkout code
@@ -48,7 +59,7 @@ jobs:
         with:
           context: .
           push: false
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           build-args: |
             ROS_DISTRO=jazzy
             RMW_IMPLEMENTATION=rmw_fastrtps_cpp
@@ -57,7 +68,7 @@ jobs:
       - name: Record what was built
         run: |
           {
-            echo "Built for linux/amd64, not pushed."
+            echo "Built for ${{ matrix.platform }}, not pushed."
             echo "Build digest (local, not a registry digest): ${{ steps.build.outputs.digest }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -131,15 +142,20 @@ jobs:
           fi
           echo "$IMAGE does not exist yet"
 
+      - name: Set up QEMU (linux/arm64)
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - name: Build and push Docker image for amd64
+      - name: Build and push the image for amd64 and arm64
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           build-args: |
             ROS_DISTRO=jazzy
@@ -156,10 +172,16 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           printf '%s@%s\n' "$IMAGE" "$DIGEST" | tee image-digest.txt
+          # The index digest above is what releases pin; each platform's manifest digest is recorded beside it.
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" \
+            | python3 -c 'import json,sys; [print("%s/%s %s" % (m["platform"]["os"], m["platform"]["architecture"], m["digest"])) for m in json.load(sys.stdin)["manifests"] if m.get("platform", {}).get("os") != "unknown"]' \
+            | tee -a image-digest.txt
           {
             echo "Pushed \`$IMAGE\`"
             echo ""
-            echo "Digest: \`$DIGEST\` (pin releases by this digest)"
+            echo "Index digest: \`$DIGEST\` (pin releases by this digest)"
+            echo "Platform manifests:"
+            tail -n +2 image-digest.txt | sed 's/^/- /'
             echo "Commit: ${{ github.sha }}"
           } >> "$GITHUB_STEP_SUMMARY"
 
