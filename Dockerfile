@@ -1,5 +1,11 @@
+# The base is pinned by its multi-platform index digest (ros:jazzy-ros-core: linux/amd64 and linux/arm64, read
+# 29 Nov 2026), so every tag builds from the same base (release requirement: an image's base is pinned by digest).
+# With a digest the tag is not what Docker pulls, so ROS_DISTRO must stay jazzy (the workflow passes jazzy;
+# tests/unit/test_image_pins.py holds all three together).
 ARG ROS_DISTRO=jazzy
-FROM ros:${ROS_DISTRO}-ros-core AS build-env
+FROM ros:${ROS_DISTRO}-ros-core@sha256:d0b8e70ceecc98a1d475c6b9ca96de9c90bf4e91e7163bf4c7543b794ff7d1f2 AS build-env
+# Every LIDAR_MODEL the contract takes (docker/voyant_env.py MODELS), read by metrolla-edge.
+LABEL com.metrolla.driver.models="carbon"
 
 # Set shell options for better error handling
 SHELL ["/bin/bash", "-c"]
