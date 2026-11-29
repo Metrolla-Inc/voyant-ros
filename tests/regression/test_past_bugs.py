@@ -146,13 +146,21 @@ def test_released_actions_were_not_pinned():
 
 
 # 8. The workflow built linux/arm64, which cannot link: voyant-api's arm64 dev package ships its C++
-#    client libraries built for x86-64.
-@pytest.mark.parametrize("text,fixed", [
-    (current(".github/workflows/docker-image.yml"), True),
-    (released(".github/workflows/docker-image.yml"), False)], ids=["current", "released"])
-def test_no_arm64_image(text, fixed):
-    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert ("arm64" not in code and "platforms: linux/amd64" in code) is fixed
+#    client libraries built for x86-64. Since v1.0.1-metrolla.2 arm64 is built again, but only with the
+#    Dockerfile building those four libraries from the package's headers (voyant-sdk-shim/) and checking each
+#    is aarch64. The bug is an arm64 build without that.
+def _code(text):
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+@pytest.mark.parametrize("workflow,dockerfile,fixed", [
+    (current(".github/workflows/docker-image.yml"), current("Dockerfile"), True),
+    (released(".github/workflows/docker-image.yml"), released("Dockerfile"), False)], ids=["current", "released"])
+def test_arm64_is_built_only_with_the_shim(workflow, dockerfile, fixed):
+    builds_arm64 = "arm64" in _code(workflow)
+    shim = ("sh /opt/metrolla/voyant-sdk-shim/build.sh" in _code(dockerfile)
+            and "file format elf64-littleaarch64" in _code(dockerfile))
+    assert builds_arm64 and (shim is fixed)
 
 
 # 9. The Carbon was refused and the Dev Kit named instead: main before this update (1061d30) built

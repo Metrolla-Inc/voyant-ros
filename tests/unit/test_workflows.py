@@ -6,6 +6,7 @@ workflow guards are in tests/regression/test_past_bugs.py."""
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -60,9 +61,53 @@ def test_tag_step_refuses_a_checkout_that_is_not_the_tagged_commit(tmp_path):
     assert code == 1 and out == "" and "not the tagged commit" in err
 
 
-def test_no_overwrite_check_comes_before_the_push():
+def test_no_overwrite_check_comes_before_any_push():
+    """The tag is checked and an existing image tag refused before any platform is pushed; the index job checks
+    again just before it tags (a tag pushed meanwhile is never overwritten)."""
     doc = yaml.safe_load(WORKFLOW.read_text())
     names = [s.get("name", "") for s in doc["jobs"]["build-and-push"]["steps"]]
-    assert names.index("Compute the image tag from the git tag") < \
-        names.index("Refuse to overwrite an existing image tag") < \
-        names.index("Build and push Docker image for amd64")
+    assert names.index("Compute the image tag from the git tag") < names.index("Refuse to overwrite an existing image tag")
+    assert doc["jobs"]["push-platform"]["needs"] == "build-and-push"
+    assert doc["jobs"]["push-index"]["needs"] == ["build-and-push", "push-platform"]
+    tag_step = next(s for s in doc["jobs"]["push-index"]["steps"] if s.get("name") == "Tag the index (never over an existing tag)")
+    assert tag_step["run"].index("already exists") < tag_step["run"].index("imagetools create")
+
+
+def test_each_platform_builds_natively_on_a_github_hosted_runner():
+    """From v1.0.1-metrolla.2 (owner, 29 Nov 2026: arm64 in the 2.3.0 beta): pull requests and tags build each
+    platform natively on GitHub-hosted runners (ubuntu-24.04, ubuntu-24.04-arm), no QEMU. Only GitHub-hosted: the
+    repository is public, and self-hosted runners serve private repositories only (coordinator, 29 Nov 2026). A tag
+    pushes each by digest and one job tags the index of both and records its and each platform's digest."""
+    text = WORKFLOW.read_text()
+    doc = yaml.safe_load(text)
+    for name in ("build", "push-platform"):
+        job = doc["jobs"][name]
+        assert job["strategy"]["matrix"]["include"] == [
+            {"platform": "linux/amd64", "arch": "amd64", "runner": "ubuntu-24.04"},
+            {"platform": "linux/arm64", "arch": "arm64", "runner": "ubuntu-24.04-arm"}], name
+        assert job["runs-on"] == "${{ matrix.runner }}", name
+    push = next(s for s in doc["jobs"]["push-platform"]["steps"] if s.get("id") == "build")
+    assert push["with"]["platforms"] == "${{ matrix.platform }}"
+    assert "push-by-digest=true" in push["with"]["outputs"]
+    assert "setup-qemu-action" not in text
+    index = doc["jobs"]["push-index"]
+    assert index["runs-on"] == "ubuntu-24.04" and doc["jobs"]["build-and-push"]["runs-on"] == "ubuntu-24.04"
+    run = "\n".join(s.get("run", "") for s in index["steps"])
+    assert 'imagetools create -t "$IMAGE" "$REPO@$(cat digests/amd64)" "$REPO@$(cat digests/arm64)"' in run
+    assert 'imagetools inspect --raw "$IMAGE@$DIGEST"' in run and "Platform manifests:" in run
+
+
+def test_no_self_hosted_runner_for_this_public_repository():
+    """A pull request to a public repository must never run on Metrolla's machines: no runner variable, no
+    self-hosted label, in any workflow."""
+    for path in (REPO / ".github" / "workflows").glob("*.yml"):
+        text = path.read_text()
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+        assert "METROLLA_RUNNER" not in code and "self-hosted" not in code, path.name
+        for job in (yaml.safe_load(text).get("jobs") or {}).values():
+            runs_on = job.get("runs-on")
+            # a GitHub-hosted label (ubuntu-latest, ubuntu-24.04, ubuntu-24.04-arm) or this file's matrix of them
+            assert runs_on == "${{ matrix.runner }}" or (isinstance(runs_on, str) and runs_on.startswith("ubuntu-")), \
+                (path.name, runs_on)
+        for runner in re.findall(r"runner: (\S+)", text):
+            assert runner.startswith("ubuntu-"), (path.name, runner)
