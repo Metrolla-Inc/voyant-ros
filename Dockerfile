@@ -81,7 +81,12 @@ COPY . ./voyant-ros
 WORKDIR /ros2_ws
 
 # Build the ROS2 package
-RUN source /opt/ros/${ROS_DISTRO}/setup.sh && colcon build --symlink-install
+# COLCON_MAKE_JOBS (optional): make's parallelism inside the build. Unset (the default, every CI
+# build), make runs as before. An 8 GB arm64 unit (Jetson Orin Nano) builds natively with 2.
+ARG COLCON_MAKE_JOBS=
+RUN source /opt/ros/${ROS_DISTRO}/setup.sh && \
+    if [ -n "${COLCON_MAKE_JOBS}" ]; then export MAKEFLAGS="-j${COLCON_MAKE_JOBS}"; fi && \
+    colcon build --symlink-install
 
 # Install foxglove dependencies if VIZ_BRIDGE_ARG is true
 RUN if [ "$VIZ_BRIDGE_ARG" = "true" ]; then \
