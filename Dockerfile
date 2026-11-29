@@ -71,6 +71,21 @@ RUN ARCH=$(dpkg --print-architecture) && \
     apt-get clean && \
     rm -rf /tmp/voyant-api.tar.gz /tmp/voyant-api.sha256 /tmp/voyant-api-extract /var/lib/apt/lists/*
 
+# arm64 only: voyant-api-dev 1.0.1's arm64 package ships four of its C++ wrapper libraries built for
+# x86-64 (libcarbon_client_cpp, libcarbon_config, libvoyant_playback, libvoyant_data_recorder), so
+# nothing links on arm64. voyant-sdk-shim/ is Metrolla's implementation of those four from the
+# package's own headers (voyant-sdk-shim/README.md); here it replaces them, over the package's own
+# aarch64 FFI libraries. amd64 keeps Voyant's libraries untouched.
+COPY voyant-sdk-shim /opt/metrolla/voyant-sdk-shim
+RUN ARCH=$(dpkg --print-architecture) && \
+    if [ "$ARCH" = "arm64" ]; then \
+        sh /opt/metrolla/voyant-sdk-shim/build.sh /usr/include /usr/lib && \
+        for lib in carbon_client_cpp carbon_config voyant_playback voyant_data_recorder; do \
+            objdump -f "/usr/lib/lib${lib}.a" | grep -q "file format elf64-littleaarch64" || \
+                { echo "lib${lib}.a is not aarch64 after the shim build" >&2; exit 1; }; \
+        done; \
+    fi
+
 # Create a workspace directory
 WORKDIR /ros2_ws/src
 
