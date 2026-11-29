@@ -60,26 +60,39 @@ def test_tag_step_refuses_a_checkout_that_is_not_the_tagged_commit(tmp_path):
     assert code == 1 and out == "" and "not the tagged commit" in err
 
 
-def test_no_overwrite_check_comes_before_the_push():
+def test_no_overwrite_check_comes_before_any_push():
+    """The tag is checked and an existing image tag refused before any platform is pushed; the index job checks
+    again just before it tags (a tag pushed meanwhile is never overwritten)."""
     doc = yaml.safe_load(WORKFLOW.read_text())
     names = [s.get("name", "") for s in doc["jobs"]["build-and-push"]["steps"]]
-    assert names.index("Compute the image tag from the git tag") < \
-        names.index("Refuse to overwrite an existing image tag") < \
-        names.index("Build and push the image for amd64 and arm64")
+    assert names.index("Compute the image tag from the git tag") < names.index("Refuse to overwrite an existing image tag")
+    assert doc["jobs"]["push-platform"]["needs"] == "build-and-push"
+    assert doc["jobs"]["push-index"]["needs"] == ["build-and-push", "push-platform"]
+    tag_step = next(s for s in doc["jobs"]["push-index"]["steps"] if s.get("name") == "Tag the index (never over an existing tag)")
+    assert tag_step["run"].index("already exists") < tag_step["run"].index("imagetools create")
 
 
-def test_both_platforms_pull_requests_natively_and_tags_under_qemu():
-    """From v1.0.1-metrolla.2 (owner, 29 Nov 2026: arm64 in the 2.3.0 beta): a pull request builds each platform on
-    its own runner (linux/arm64 on ubuntu-24.04-arm, where the shim is compiled natively); a tag builds both in one
-    index under QEMU and records each platform's manifest digest."""
-    doc = yaml.safe_load(WORKFLOW.read_text())
-    pr = doc["jobs"]["build"]
-    assert pr["strategy"]["matrix"]["include"] == [
-        {"platform": "linux/amd64", "runner": "ubuntu-24.04"}, {"platform": "linux/arm64", "runner": "ubuntu-24.04-arm"}]
-    assert pr["runs-on"] == "${{ matrix.runner }}"
-    tag_steps = doc["jobs"]["build-and-push"]["steps"]
-    names = [s.get("name", "") for s in tag_steps]
-    assert names.index("Set up QEMU (linux/arm64)") < names.index("Set up Docker Buildx")
-    build = next(s for s in tag_steps if s.get("id") == "build")
-    assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
-    assert 'docker buildx imagetools inspect --raw "$IMAGE@$DIGEST"' in WORKFLOW.read_text()
+RUNS_ON = ("${{ fromJSON(matrix.arch == 'arm64' && (vars.METROLLA_RUNNER_ARM || '\"ubuntu-24.04-arm\"') || "
+           "(vars.METROLLA_RUNNER_VM || '\"ubuntu-24.04\"')) }}")
+
+
+def test_each_platform_builds_natively_on_its_own_runner():
+    """From v1.0.1-metrolla.2 (owner, 29 Nov 2026: arm64 in the 2.3.0 beta; coordinator: natively, the Jetson for
+    arm64): pull requests and tags build each platform on its runner (METROLLA_RUNNER_VM, METROLLA_RUNNER_ARM), no
+    QEMU; a tag pushes each by digest and one job tags the index of both and records its and each platform's digest."""
+    text = WORKFLOW.read_text()
+    doc = yaml.safe_load(text)
+    for name in ("build", "push-platform"):
+        job = doc["jobs"][name]
+        assert job["strategy"]["matrix"]["include"] == [
+            {"platform": "linux/amd64", "arch": "amd64"}, {"platform": "linux/arm64", "arch": "arm64"}], name
+        assert job["runs-on"] == RUNS_ON, name
+    push = next(s for s in doc["jobs"]["push-platform"]["steps"] if s.get("id") == "build")
+    assert push["with"]["platforms"] == "${{ matrix.platform }}"
+    assert "push-by-digest=true" in push["with"]["outputs"]
+    assert "setup-qemu-action" not in text
+    index = doc["jobs"]["push-index"]
+    assert index["runs-on"] == "${{ fromJSON(vars.METROLLA_RUNNER_VM || '\"ubuntu-24.04\"') }}"
+    run = "\n".join(s.get("run", "") for s in index["steps"])
+    assert 'imagetools create -t "$IMAGE" "$REPO@$(cat digests/amd64)" "$REPO@$(cat digests/arm64)"' in run
+    assert 'imagetools inspect --raw "$IMAGE@$DIGEST"' in run and "Platform manifests:" in run

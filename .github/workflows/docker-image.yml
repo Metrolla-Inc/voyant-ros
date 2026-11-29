@@ -10,8 +10,10 @@ name: Docker Build and Push
 # 2.3.0 beta). voyant-api's arm64 voyant-api-dev package (0.4.4, and still 1.0.1) ships its four C++ client
 # libraries built for x86-64 (docs/VENDOR_DIFF.md), so on arm64 the Dockerfile builds them from the package's
 # headers (voyant-sdk-shim/, clean-room; proven byte for byte against Voyant's own on the SDK recordings).
-# Pull requests build each platform natively (linux/arm64 on GitHub's ubuntu-24.04-arm), as rslidar_sdk does;
-# a tag builds both under QEMU in one job and records each platform's manifest digest.
+# Each platform is built natively on its own runner, for pull requests and for tags (coordinator, 29 Nov 2026):
+# linux/amd64 on METROLLA_RUNNER_VM, linux/arm64 on METROLLA_RUNNER_ARM (the Jetson), each falling back to
+# GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm) when its variable is not set. A tag pushes each platform's image
+# by digest, then one job makes the tagged index of the two and records its digest and each platform's.
 # LICENCE: the image contains Voyant's proprietary voyant-api (binary only), redistributed with
 # Voyant's written consent (owner, 22 Nov 2026); its copyright notice stays in the image
 # (/usr/share/doc/voyant-api/copyright).
@@ -41,10 +43,11 @@ jobs:
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-24.04
+            arch: amd64
           - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+            arch: arm64
+    # docker: the VM runner for amd64 and the Jetson for arm64 when set; GitHub-hosted otherwise.
+    runs-on: ${{ fromJSON(matrix.arch == 'arm64' && (vars.METROLLA_RUNNER_ARM || '"ubuntu-24.04-arm"') || (vars.METROLLA_RUNNER_VM || '"ubuntu-24.04"')) }}
     timeout-minutes: 120
     steps:
       - name: Checkout code
@@ -63,6 +66,7 @@ jobs:
           build-args: |
             ROS_DISTRO=jazzy
             RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+            COLCON_MAKE_JOBS=${{ matrix.arch == 'arm64' && '2' || '' }}
           tags: voyant-ros:pr-${{ github.event.pull_request.number }}
 
       - name: Record what was built
@@ -73,26 +77,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   build-and-push:
-    name: build and push (version tag)
+    name: check the version tag
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
+    runs-on: ${{ fromJSON(vars.METROLLA_RUNNER_VM || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
     permissions:
       contents: read
-      packages: write
-
+      packages: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
-      - name: Free Disk Space (Ubuntu)
-        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be # v1.3.1
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: false
-          swap-storage: true
-
       - name: Checkout the tagged commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -142,35 +136,108 @@ jobs:
           fi
           echo "$IMAGE does not exist yet"
 
-      - name: Set up QEMU (linux/arm64)
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+  push-platform:
+    name: build and push ${{ matrix.platform }} by digest (version tag)
+    needs: build-and-push
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    runs-on: ${{ fromJSON(matrix.arch == 'arm64' && (vars.METROLLA_RUNNER_ARM || '"ubuntu-24.04-arm"') || (vars.METROLLA_RUNNER_VM || '"ubuntu-24.04"')) }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout the tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
-          platforms: arm64
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - name: Build and push the image for amd64 and arm64
+      - name: Build and push the platform image by digest
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=ghcr.io/metrolla-inc/voyant-ros,push-by-digest=true,name-canonical=true,push=true
           build-args: |
             ROS_DISTRO=jazzy
             RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-          tags: ghcr.io/metrolla-inc/voyant-ros:${{ steps.tag.outputs.tag }}
+            COLCON_MAKE_JOBS=${{ matrix.arch == 'arm64' && '2' || '' }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+            org.opencontainers.image.version=${{ needs.build-and-push.outputs.tag }}
+
+      - name: Keep the platform digest for the index
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p digests
+          printf '%s\n' "$DIGEST" > "digests/${{ matrix.arch }}"
+
+      - name: Upload the platform digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
+          retention-days: 1
+
+  push-index:
+    name: tag the index of both platforms (version tag)
+    needs: [build-and-push, push-platform]
+    runs-on: ${{ fromJSON(vars.METROLLA_RUNNER_VM || '"ubuntu-24.04"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the platform digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Tag the index (never over an existing tag)
+        env:
+          IMAGE: ghcr.io/metrolla-inc/voyant-ros:${{ needs.build-and-push.outputs.tag }}
+          REPO: ghcr.io/metrolla-inc/voyant-ros
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "::error::$IMAGE already exists; image tags are immutable. Cut a new git tag instead."
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE" "$REPO@$(cat digests/amd64)" "$REPO@$(cat digests/arm64)"
 
       - name: Record the pushed digest
         env:
-          IMAGE: ghcr.io/metrolla-inc/voyant-ros:${{ steps.tag.outputs.tag }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ghcr.io/metrolla-inc/voyant-ros:${{ needs.build-and-push.outputs.tag }}
         run: |
+          DIGEST=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
           printf '%s@%s\n' "$IMAGE" "$DIGEST" | tee image-digest.txt
           # The index digest above is what releases pin; each platform's manifest digest is recorded beside it.
           docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" \
