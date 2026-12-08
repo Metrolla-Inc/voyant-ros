@@ -23,6 +23,18 @@
 #      metadata; the client reached the sensor at SENSOR_IP; docker stop under load (four times)
 #      and SIGINT end it with exit 0; docker stop with no sensor ends it at once (exit 0) and it
 #      idles while waiting; a port it cannot bind ends it with exit 1.
+#   6. Recording playback (RECORDING_FILE): .vynt recordings written here by voyant-api's own
+#      recorder (vynt_writer.cpp, built in the image like frame_dump), played through the contract
+#      with no network at all (--network none, uid 97000, read-only root): the node is PID 1 with
+#      the rendered parameters and no socket on the sensor's ports; every cloud on the live topic
+#      is one frame of the file, point for point, in the live layout, the frames in order and
+#      again from the first after the last (loop), at the recording's own rate; RECORDING_STAMPS
+#      now: host-clock stamps that never go backwards across the loop seam, recorded: the frames'
+#      own times; the state file counts the loops; RECORDING_LOOP=0 ends with state "ended", one
+#      log line, no more clouds and the container still running; docker stop exits 0; a file the
+#      library cannot read is refused (exit 1) before the node starts.
+#
+# SMOKE_RECORDING_ONLY=1 runs only the parts that need no simulated sensor (1, 4 and 6).
 set -euo pipefail
 
 IMAGE=${1:?usage: smoke.sh IMAGE}
@@ -46,7 +58,7 @@ fail() { echo "SMOKE FAIL: $*" >&2; FAILED=1; }
 ok() { echo "ok: $*"; }
 expect() { local msg=$1; shift; if "$@"; then ok "$msg"; else fail "$msg"; fi; }
 cleanup() {
-    docker rm -f "$NAME" "$FAKE" "$REF" >/dev/null 2>&1 || true
+    docker rm -f "$NAME" "$FAKE" "$REF" "$NAME-rec" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     if [[ -n "$BLOCKER_PID" ]]; then kill "$BLOCKER_PID" 2>/dev/null || true; fi
     rm -rf "$WORK"
@@ -184,13 +196,57 @@ cat "$WORK/released.cmp"
 expect "the released shell-form ENTRYPOINT is /bin/bash -c with exactly the command voyant_entrypoint.sh runs" \
     grep -qx same "$WORK/released.cmp"
 
-echo "== 2. reference receiver: build frame_dump against the image's voyant-api"
+echo "== 2. reference receiver and recording writer: built against the image's voyant-api"
 docker run --rm -v "$HERE:/smoke:ro" -v "$WORK:/work" --entrypoint bash "$IMAGE" -c \
     "g++ -std=c++17 -O2 -Wall -Wextra /smoke/frame_dump.cpp -I/usr/include/voyant_api \
      -I/usr/include/voyant_api/cbindings -lcarbon_client_cpp -lcarbon_config -lcarbon_client \
      -llogging_utils -lpthread -ldl -lm -o /work/frame_dump && chmod 0755 /work/frame_dump"
 expect "frame_dump built" test -x "$WORK/frame_dump"
+# vynt_writer.cpp writes .vynt recordings with voyant-api's own recorder (on amd64 Voyant's
+# library, on arm64 the shim's wrapper over Voyant's aarch64 core).
+docker run --rm -v "$HERE:/smoke:ro" -v "$WORK:/work" --entrypoint bash "$IMAGE" -c \
+    "g++ -std=c++17 -O2 -Wall -Wextra /smoke/vynt_writer.cpp -I/usr/include/voyant_api \
+     -I/usr/include/voyant_api/cbindings -Wl,--start-group -lvoyant_data_recorder \
+     -lvoyant_recorder -lcarbon_client -llogging_utils -Wl,--end-group -lpthread -ldl -lm \
+     -o /work/vynt_writer && chmod 0755 /work/vynt_writer"
+expect "vynt_writer built" test -x "$WORK/vynt_writer"
+# write_vynt DIR NAME FRAMES POINTS: a 10 Hz recording DIR/NAME.vynt and its reference NAME.ref.
+write_vynt() {
+    docker run --rm --user 97000:97000 --read-only -v "$WORK:/work" --entrypoint /work/vynt_writer \
+        "$IMAGE" "/work/$1/$2.vynt" "/work/$2.ref" "$3" 10 "$4" 2>&1 | tail -1
+}
+# The recordings directory of the contract goldens (tests/regression): the files of
+# tests/fixtures/recordings and synthetic.vynt, 12 frames of 128 points, written here (the
+# regression tier stands a file of the same size in for it, and the recorded answers of
+# voyant_recording_probe for the library: tests/regression/recording_probe.json).
+mkdir -m 0777 "$WORK/fixtures"
+cp "$REPO"/tests/fixtures/recordings/* "$WORK/fixtures/"
+write_vynt fixtures synthetic 12 128
+mkdir -m 0755 "$WORK/fixtures/site"
+ln -s ../synthetic.vynt "$WORK/fixtures/site/synthetic-copy.vynt"
+for name in synthetic broken; do
+    docker run --rm --user 97000:97000 --read-only -v "$WORK/fixtures:/var/lib/metrolla/recordings:ro" \
+        --entrypoint /ros2_ws/install/voyant_ros/lib/voyant_ros/voyant_recording_probe "$IMAGE" \
+        "/var/lib/metrolla/recordings/$name.vynt" 20 2>/dev/null | tail -1 > "$WORK/$name.probe" || true
+    echo "$name.vynt: $(wc -c < "$WORK/fixtures/$name.vynt" | tr -d ' ') bytes, voyant_recording_probe: $(cat "$WORK/$name.probe")"
+done
+expect "synthetic.vynt and broken.vynt: size and voyant-api's answer are the recorded ones (tests/regression/recording_probe.json)" \
+    python3 - "$REPO/tests/regression/recording_probe.json" "$WORK" <<'PY'
+import json, os, sys
+recorded, work = json.load(open(sys.argv[1])), sys.argv[2]
+ok = True
+for name, want in recorded.items():
+    stem = name[:-len(".vynt")]
+    size = os.path.getsize(f"{work}/fixtures/{name}")
+    got = json.loads(open(f"{work}/{stem}.probe").read() or "null")
+    if size != want["bytes"] or got != want["probe"]:
+        print(f"{name}: {size} bytes {json.dumps(got)}; recorded {want['bytes']} bytes {json.dumps(want['probe'])}")
+        ok = False
+sys.exit(0 if ok else 1)
+PY
 
+live_parts() { [[ -z "${SMOKE_RECORDING_ONLY:-}" ]]; }
+if live_parts; then
 # ---------------------------------------------------------------------------------------------
 echo "== 3. legacy mode (no contract): the image's entrypoint and the vendor's sensor_params.yaml"
 # The vendor's parameters are the Carbon defaults: the host at 192.168.1.100, the sensor (the
@@ -215,6 +271,7 @@ docker rm -f "$NAME" >/dev/null
 stop_ref
 stop_fake
 docker network rm "$NET" >/dev/null
+fi
 
 # ---------------------------------------------------------------------------------------------
 echo "== 4. contract check and refusals in the image (goldens)"
@@ -226,7 +283,8 @@ for case in "$REPO"/tests/regression/cases/*.env; do
         golden="$REPO/tests/regression/golden/contract/$stem${json:+.json}.golden"
         set +e
         # shellcheck disable=SC2086  # $json is empty or one word
-        docker run --rm "${HARDENED[@]}" "${switch[@]}" --env-file "$case" "$IMAGE" check $json \
+        docker run --rm "${HARDENED[@]}" "${switch[@]}" --env-file "$case" \
+            -v "$WORK/fixtures:/var/lib/metrolla/recordings:ro" "$IMAGE" check $json \
             > "$WORK/out" 2> "$WORK/err"
         code=$?
         set -e
@@ -255,6 +313,7 @@ set -e
 expect "contract with the Carbon Dev Kit: exit 1, refused with the reason" \
     bash -c "[[ $code -eq 1 ]] && grep -q 'the Carbon Dev Kit (Meadowlark) is not a target' '$WORK/out'"
 
+if live_parts; then
 # ---------------------------------------------------------------------------------------------
 echo "== 5. contract runs (uid 97000, read-only, tmpfs /tmp, cap-drop ALL, host network and IPC)"
 contract_start() {  # extra -e args...
@@ -352,8 +411,184 @@ expect "port in use: logged as fatal" grep -q "Fatal" "$WORK/busy.log"
 docker rm -f "$NAME" >/dev/null
 kill "$BLOCKER_PID" 2>/dev/null || true
 BLOCKER_PID=
+fi
+
+# ---------------------------------------------------------------------------------------------
+echo "== 6. recording playback (RECORDING_FILE): .vynt recordings, no network"
+mkdir -m 0777 "$WORK/rec" "$WORK/state"
+# 10 Hz recordings of 2048 points a frame (1755 of them valid).
+write_vynt rec loop 30   # 3 s
+write_vynt rec once 10   # 1 s
+expect "the recordings start with the .vynt magic (56 59 4e 54, 'VYNT')" \
+    test "$(head -c 4 "$WORK/rec/loop.vynt")$(head -c 4 "$WORK/rec/once.vynt")" = VYNTVYNT
+# Cut short inside the second frame (the start-up check reads it) and inside the last frame.
+head -c 100000 "$WORK/rec/loop.vynt" > "$WORK/rec/cut-early.vynt"
+head -c $(($(wc -c < "$WORK/rec/loop.vynt") - 30000)) "$WORK/rec/loop.vynt" > "$WORK/rec/cut-late.vynt"
+cp "$REPO/tests/fixtures/recordings/capture.pcap" "$WORK/rec/capture.pcap"
+chmod 0644 "$WORK/rec/cut-early.vynt" "$WORK/rec/cut-late.vynt" "$WORK/rec/capture.pcap"
+
+# The product's restrictions, and no network at all: the driver must not need a sensor.
+NONET=(--network none --ipc host --user 97000:97000 --read-only --tmpfs /tmp --cap-drop ALL
+       --security-opt no-new-privileges:true -e ROS_LOCALHOST_ONLY=1
+       -v "$WORK/rec:/var/lib/metrolla/recordings:ro" -v "$WORK/state:/run/metrolla/recording-state")
+REC=$NAME-rec
+# rec_start NAME [-e ...]: play /var/lib/metrolla/recordings/NAME.vynt as sensor "east".
+rec_start() {
+    local file=$1; shift
+    docker rm -f "$REC" >/dev/null 2>&1 || true
+    docker run -d --name "$REC" "${NONET[@]}" -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon \
+        -e SENSOR_ID=east -e FRAME_ID=east_lidar -e RECORDING_FORMAT=vynt \
+        -e "RECORDING_FILE=/var/lib/metrolla/recordings/$file.vynt" "$@" "$IMAGE" >/dev/null
+}
+# rec_check LABEL REFERENCE ARGS...: check_recording.py in the driver's network namespace (loopback
+# only), as its uid; the report in $WORK/LABEL.check.json.
+rec_check() {
+    local label=$1 reference=$2; shift 2
+    set +e
+    docker run --rm --network "container:$REC" --ipc host --user 97000:97000 --read-only --tmpfs /tmp \
+        --cap-drop ALL --security-opt no-new-privileges:true -e ROS_LOCALHOST_ONLY=1 \
+        -e ROS_HOME=/tmp/ros -e ROS_LOG_DIR=/tmp/ros/log -v "$HERE:/smoke:ro" \
+        -v "$reference:/reference:ro" --entrypoint bash "$IMAGE" -c \
+        "source /ros2_ws/install/setup.bash && exec python3 /smoke/check_recording.py \
+         --topic /east/point_cloud --frame east_lidar --reference /reference --rate 10 $*" \
+        > "$WORK/$label.check.json" 2> "$WORK/$label.check.err"
+    local code=$?
+    set -e
+    python3 - "$WORK/$label.check.json" <<'PY' || cat "$WORK/$label.check.json"
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(json.dumps({k: d[k] for k in d if k not in ("layout",)}))
+PY
+    if [[ $code -ne 0 ]]; then
+        tail -20 "$WORK/$label.check.err" >&2
+        echo "--- $label driver log (tail)"; docker logs --tail 30 "$REC" 2>&1 || true
+        return 1
+    fi
+}
+rec_stop_exit() {  # docker stop, then "exit-code seconds"
+    local start end
+    start=$(date +%s.%N)
+    docker stop -t 10 "$REC" >/dev/null
+    end=$(date +%s.%N)
+    echo "$(docker inspect -f '{{.State.ExitCode}}' "$REC") $(python3 -c "print(round($end - $start, 1))")"
+}
+
+# 6a. A 3 s recording in a loop (the default), host-time stamps (the default), a state file.
+rec_start loop -e RECORDING_STATE_FILE=/run/metrolla/recording-state/east.json
+expect "loop: 70 clouds from a 3 s recording, each a frame of the file point for point, in order, wrapping; 10 Hz; host stamps never backwards; metadata" \
+    rec_check loop "$WORK/loop.ref" --stamps now --clouds 70 --loops --metadata-topic /east/device_metadata
+pid1=$(docker exec "$REC" cat /proc/1/cmdline | tr '\0' ' ')
+echo "PID 1: $pid1"
+expect "the node is PID 1, started exactly as for a live sensor" \
+    test "$pid1" = "/ros2_ws/install/voyant_ros/lib/voyant_ros/voyant_sensor_node --ros-args -r __ns:=/east -r point_cloud:=point_cloud --params-file /tmp/voyant/params.yaml "
+docker run --rm "${NONET[@]}" -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon -e SENSOR_ID=east \
+    -e FRAME_ID=east_lidar -e RECORDING_FORMAT=vynt -e RECORDING_FILE=/var/lib/metrolla/recordings/loop.vynt \
+    -e RECORDING_STATE_FILE=/run/metrolla/recording-state/east.json "$IMAGE" check | sed '$d' > "$WORK/rec-expected.yaml"
+expect "the file the node read is what check renders (the library's findings included)" \
+    cmp -s <(docker exec "$REC" cat /tmp/voyant/params.yaml) "$WORK/rec-expected.yaml"
+grep '^# Found' "$WORK/rec-expected.yaml" || true
+expect "check found the recording through voyant-api (the first 20 frames read, 1755 valid points a frame)" \
+    grep -q "^# Found: a recording written by voyant-api 1.0.1, device SIM-SW, 1755 points in the first frame, frames 0.100 s apart (the first 20 frames read)" "$WORK/rec-expected.yaml"
+# No socket on the sensor's ports in the driver's network namespace: the data port (UDP 5678 =
+# 0x162E) and the register port (1234 = 0x04D2); and no TCP socket at all.
+docker exec "$REC" cat /proc/net/udp /proc/net/udp6 > "$WORK/rec-udp.txt" || fail "cannot read the driver's socket table"
+docker exec "$REC" cat /proc/net/tcp /proc/net/tcp6 > "$WORK/rec-tcp.txt" || fail "cannot read the driver's socket table"
+expect "no socket on port 5678 or 1234 in the driver's namespace (no client was made)" \
+    bash -c "! awk '{print \$2}' '$WORK/rec-udp.txt' | grep -Eiq ':(162E|04D2)\$'"
+expect "no TCP socket in the driver's namespace" test "$(grep -vc 'local_address' "$WORK/rec-tcp.txt")" = 0
+docker logs "$REC" > "$WORK/rec-loop.log" 2>&1 || true
+expect "the start line names the recording and no sensor" \
+    grep -q "voyant-driver: Voyant Carbon (voyant-api 1.0.1, firmware FPGA v1.5.6 / MCU v4.1.0) recording /var/lib/metrolla/recordings/loop.vynt (vynt, loop, stamps now), no sensor contacted" "$WORK/rec-loop.log"
+expect "the node says what it plays, and never connects" \
+    bash -c "grep -q 'Playing recording /var/lib/metrolla/recordings/loop.vynt (written by voyant-api 1.0.1; in a loop; stamps: host time, recorded spacing); no sensor is contacted' '$WORK/rec-loop.log' && ! grep -q 'Connecting to sensor' '$WORK/rec-loop.log'"
+cat "$WORK/state/east.json" || true
+expect "the state file says playing, at least two loops done" python3 -c '
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+assert d["state"] == "playing" and d["loops_done"] >= 2 and "ended_at" not in d, d
+assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", d["started_at"]), d
+' "$WORK/state/east.json"
+expect "no temporary file is left beside the state file" test "$(ls -A "$WORK/state")" = east.json
+stats=$(docker stats --no-stream --format '{{.CPUPerc}} {{.MemUsage}}' "$REC")
+echo "Recording playback, 1755 points x 10 Hz: CPU and memory $stats" | tee -a "$SUMMARY"
+read -r code secs < <(rec_stop_exit)
+expect "docker stop while playing: exit 0 (got $code after ${secs}s)" test "$code" = 0
+expect "docker stop while playing took under 5 s (${secs}s)" python3 -c "import sys; sys.exit(0 if $secs < 5 else 1)"
+
+# 6b. RECORDING_STAMPS=recorded: the frames' own times.
+rec_start loop -e RECORDING_STAMPS=recorded
+expect "recorded stamps: every cloud carries its frame's recorded time, exactly" \
+    rec_check recorded "$WORK/loop.ref" --stamps recorded --clouds 35 --loops
+docker rm -f "$REC" >/dev/null
+
+# 6c. RECORDING_LOOP=0: the 1 s file once, then "ended", one log line, the node up and silent.
+rec_start once -e RECORDING_LOOP=0 -e RECORDING_STATE_FILE=/run/metrolla/recording-state/once.json
+for _ in $(seq 1 60); do
+    grep -qs '"ended"' "$WORK/state/once.json" && break
+    sleep 1
+done
+expect "single play: no cloud is published after the end (5 s of listening)" \
+    rec_check silent "$WORK/once.ref" --stamps now --silence 5
+docker logs "$REC" > "$WORK/rec-once.log" 2>&1 || true
+cat "$WORK/state/once.json" || true
+expect "single play: the log says 'recording ended (played once)' exactly once" \
+    test "$(grep -cx 'recording ended (played once)' "$WORK/rec-once.log")" = 1
+expect "single play: all 10 frames were published" grep -q "10 frames published; staying up and idle" "$WORK/rec-once.log"
+expect "single play: the state file says ended, 1 play, with both times" python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["state"] == "ended" and d["loops_done"] == 1, d
+assert d["started_at"].endswith("Z") and d["ended_at"].endswith("Z") and d["ended_at"] >= d["started_at"], d
+' "$WORK/state/once.json"
+expect "single play: the container is still running after the end" \
+    test "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$REC")" = "true 0"
+cpu=$(docker stats --no-stream --format '{{.CPUPerc}}' "$REC" | tr -d '%')
+expect "single play: idle after the end (CPU ${cpu}% < 20%)" python3 -c "import sys; sys.exit(0 if float('$cpu') < 20 else 1)"
+read -r code secs < <(rec_stop_exit)
+expect "single play: docker stop after the end: exit 0 (got $code after ${secs}s)" test "$code" = 0
+
+# 6d. Files that cannot be played: refused before the node starts, one line, exit 1.
+rec_refused() {  # LABEL FILE FORMAT PATTERN
+    set +e
+    docker run --rm "${NONET[@]}" -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon \
+        -e "RECORDING_FILE=/var/lib/metrolla/recordings/$2" -e "RECORDING_FORMAT=$3" "$IMAGE" \
+        > "$WORK/$1.out" 2> "$WORK/$1.err"
+    local code=$?
+    set -e
+    cat "$WORK/$1.err"
+    expect "$1: refused, exit 1 (got $code), one line naming the variable, the node not started" \
+        bash -c "[[ $code -eq 1 ]] && test \$(wc -l < '$WORK/$1.err') = 1 && grep -Eq \"$4\" '$WORK/$1.err' && ! grep -q 'Playing recording' '$WORK/$1.out' '$WORK/$1.err'"
+}
+rec_refused not-vynt capture.pcap vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/capture.pcap' is not a .vynt recording: the file is a pcap capture"
+rec_refused pcap-format capture.pcap pcap "refusing to start: RECORDING_FORMAT='pcap' is not supported by this image: .*accepted: vynt"
+rec_refused cut-early cut-early.vynt vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/cut-early.vynt' cannot be played: voyant-api says: "
+rec_refused missing nothing.vynt vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/nothing.vynt' does not exist"
+set +e
+docker run --rm "${NONET[@]}" --read-only -v "$WORK/rec:/run/metrolla/recording-state:ro" \
+    -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon -e RECORDING_FORMAT=vynt \
+    -e RECORDING_FILE=/var/lib/metrolla/recordings/loop.vynt \
+    -e RECORDING_STATE_FILE=/run/metrolla/recording-state/east.json "$IMAGE" > "$WORK/ro-state.out" 2>&1
+code=$?
+set -e
+expect "a state directory that cannot be written: refused, exit 1 (got $code), the node not started" \
+    bash -c "[[ $code -eq 1 ]] && grep -q \"refusing to start: RECORDING_STATE_FILE='/run/metrolla/recording-state/east.json' cannot be written\" '$WORK/ro-state.out' && ! grep -q 'Playing recording' '$WORK/ro-state.out'"
+
+# 6e. A recording cut short where the start-up check does not look (inside its last frame): the
+# node plays what is whole and ends with an error (exit 1), it does not hang or publish garbage.
+rec_start cut-late
+set +e
+timeout 60 docker wait "$REC" > "$WORK/cut-late.wait" 2>&1
+set -e
+docker logs "$REC" > "$WORK/cut-late.log" 2>&1 || true
+tail -3 "$WORK/cut-late.log"
+expect "a recording cut inside its last frame: the node exits 1 with the read error" \
+    bash -c "test \"\$(docker inspect -f '{{.State.Running}}/{{.State.ExitCode}}' '$REC')\" = false/1 && grep -q 'error reading recording_file /var/lib/metrolla/recordings/cut-late.vynt' '$WORK/cut-late.log'"
+docker rm -f "$REC" >/dev/null
 
 if [[ $FAILED -ne 0 ]]; then
+    for log in rec-loop rec-once; do
+        if [[ -f "$WORK/$log.log" ]]; then echo "== $log log"; cat "$WORK/$log.log"; fi
+    done
     echo "SMOKE: FAILED" >&2
     exit 1
 fi
