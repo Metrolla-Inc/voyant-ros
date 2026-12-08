@@ -16,7 +16,12 @@ VoyantSensorDriver::VoyantSensorDriver()
 {
   // ToDo: Write a sensor defined QoS profile
   getParams();
-  initialize();
+  // A recording (Metrolla, recording_file set) is played without a sensor: no client is made.
+  const bool from_recording = !recording_.file.empty();
+  if(!from_recording)
+  {
+    initialize();
+  }
   // Note: Changing the default point cloud topic name will break the `voyant_foxglove_cfg.json`
   // file, but you can always remap the topic name or visualize the point cloud using different
   // config file in Foxglove or RViz.
@@ -30,7 +35,14 @@ VoyantSensorDriver::VoyantSensorDriver()
   metadata_pub =
       this->create_publisher<voyant_ros::msg::VoyantDeviceMetadata>("device_metadata", metadata_qos);
 
-  publishPointCloud();
+  if(from_recording)
+  {
+    playRecording();
+  }
+  else
+  {
+    publishPointCloud();
+  }
 }
 
 VoyantSensorDriver::~VoyantSensorDriver()
@@ -85,6 +97,22 @@ void VoyantSensorDriver::getParams()
   config_.diagnostic_mode = this->get_parameter("diagnostic_mode").as_bool();
   config_.timestamp_mode = this->get_parameter("timestamp_mode").as_int();
   config_.lidar_frame_id = this->get_parameter("frame_id").as_string();
+
+  // Recording playback (Metrolla; docs/METROLLA_DRIVER_CONTRACT.md). All off by default: with
+  // recording_file empty the node receives a sensor exactly as before.
+  this->declare_parameter<std::string>("recording_file", "");
+  this->declare_parameter<bool>("recording_loop", true);
+  this->declare_parameter<std::string>("recording_stamps", "now");
+  this->declare_parameter<std::string>("recording_state_file", "");
+  recording_.file = this->get_parameter("recording_file").as_string();
+  recording_.loop = this->get_parameter("recording_loop").as_bool();
+  const std::string stamps = this->get_parameter("recording_stamps").as_string();
+  if(stamps != "now" && stamps != "recorded")
+  {
+    throw std::runtime_error("recording_stamps '" + stamps + "' is not now or recorded");
+  }
+  recording_.stamp_now = stamps == "now";
+  recording_.state_file = this->get_parameter("recording_state_file").as_string();
 }
 
 void VoyantSensorDriver::initialize()

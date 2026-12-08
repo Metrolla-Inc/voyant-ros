@@ -78,7 +78,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 # ==============================
 # Executables & Link libraries
 # ==============================
-add_executable(voyant_sensor_node src/main.cpp src/sensor_driver.cpp)
+# src/recording_playback.cpp: the node's file mode (Metrolla, docs/METROLLA_DRIVER_CONTRACT.md).
+add_executable(voyant_sensor_node src/main.cpp src/sensor_driver.cpp src/recording_playback.cpp)
 voyant_target_deps(voyant_sensor_node
   rclcpp
   sensor_msgs
@@ -88,6 +89,18 @@ voyant_target_deps(voyant_sensor_node
 target_link_libraries(voyant_sensor_node
   voyant-api::voyant-api
   ${PCL_LIBRARIES}
+)
+
+# ======= recording probe (Metrolla) =======
+# The contract's start-up check of a recording, by the library that will play it
+# (docs/METROLLA_DRIVER_CONTRACT.md, "Recording playback"). No ROS in it.
+find_package(Threads REQUIRED)
+add_executable(voyant_recording_probe src/recording_probe.cpp)
+target_link_libraries(voyant_recording_probe
+  voyant-api::voyant-api
+  Threads::Threads
+  ${CMAKE_DL_LIBS}
+  m
 )
 
 # ======= bin2mcap converter =======
@@ -139,6 +152,7 @@ target_link_libraries(voyant_mcap_to_bin "${cpp_typesupport_target}")
 # ==============================
 install(TARGETS
   voyant_sensor_node
+  voyant_recording_probe
   voyant_bin_to_mcap
   voyant_mcap_to_bin
   DESTINATION lib/${PROJECT_NAME}
