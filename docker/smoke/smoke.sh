@@ -552,12 +552,20 @@ expect "single play: docker stop after the end: exit 0 (got $code after ${secs}s
 
 # 6d. Files that cannot be played: refused before the node starts, one line, exit 1.
 rec_refused() {  # LABEL FILE FORMAT PATTERN
+    # A refusal ends at once; a container still running after 120 s is a hang (the check passed the file and the
+    # node plays it, or the check itself blocks): it fails here, with its log, instead of holding the job.
+    local ref="$REC-refused-$1"
     set +e
-    docker run --rm "${NONET[@]}" -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon \
+    timeout 120 docker run --rm --name "$ref" "${NONET[@]}" -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon \
         -e "RECORDING_FILE=/var/lib/metrolla/recordings/$2" -e "RECORDING_FORMAT=$3" "$IMAGE" \
         > "$WORK/$1.out" 2> "$WORK/$1.err"
     local code=$?
     set -e
+    if [[ $code -eq 124 ]]; then
+        echo "$1: still running after 120 s; its output so far:"
+        tail -20 "$WORK/$1.out" "$WORK/$1.err" || true
+        docker rm -f "$ref" >/dev/null 2>&1 || true
+    fi
     cat "$WORK/$1.err"
     expect "$1: refused, exit 1 (got $code), one line naming the variable, the node not started" \
         bash -c "[[ $code -eq 1 ]] && test \$(wc -l < '$WORK/$1.err') = 1 && grep -Eq \"$4\" '$WORK/$1.err' && ! grep -q 'Playing recording' '$WORK/$1.out' '$WORK/$1.err'"
