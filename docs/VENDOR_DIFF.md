@@ -44,6 +44,23 @@ compatible with voyant-api 1.0.1; nothing in this repository can check or change
   built-in value, so a run with the vendor's `sensor_params.yaml` (legacy mode) is unchanged. The
   contract sets it to `SENSOR_IP:1234`.
 
+- **Recording playback** (v1.0.1-metrolla.3; docs/METROLLA_DRIVER_CONTRACT.md, "Recording
+  playback"). Vendor files changed, minimally and off by default:
+  - `src/sensor_driver.cpp`: four more node parameters, `recording_file` (default empty),
+    `recording_loop`, `recording_stamps`, `recording_state_file`; with `recording_file` empty (the
+    vendor's parameters file, legacy mode, every live contract render) the node does exactly what
+    it did. With it set, the constructor skips `initialize()` (no `CarbonClient`) and calls
+    `playRecording()` instead of `publishPointCloud()`.
+  - `include/voyant_ros/sensor_driver.hpp`: the declaration of `playRecording()` and the member
+    holding those parameters.
+  - `CMakeLists.txt`: `src/recording_playback.cpp` added to `voyant_sensor_node`; a new executable
+    `voyant_recording_probe` (no ROS), installed beside the node.
+  New files, Metrolla's own: `src/recording_playback.cpp` (the file mode: voyant-api's
+  `VoyantPlayback`, the live conversion and publishers), `include/voyant_ros/recording_playback.hpp`
+  (pacing, host-time stamps, the state file; standard library only), `src/recording_probe.cpp`
+  (the start-up check by the library). `config/sensor_params.yaml` and the launch files are
+  untouched (tests/legacy pins their blobs).
+
 ## What changed for the output (every consumer of the topics)
 
 From `git diff 0d16e0a v1.0.1` and the voyant-sdk release notes 0.4.5 to 1.0.1, checked against the
