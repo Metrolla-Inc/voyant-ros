@@ -5,7 +5,7 @@ exit: 0
 # TIME_MODE sensor: the sensor's frame time (its clock disciplined to the host's); with a recording the stamps follow RECORDING_STAMPS
 # RECORDING_STAMPS now: clouds are stamped with this host's clock, keeping the recorded spacing, never going backwards
 # RECORDING_STATE_FILE unset: no state file
-# Found: a recording written by voyant-api 1.0.1, device SIM-SW, 110 points in the first frame, frames 0.100 s apart (the whole file: 12 frames read), 60000 bytes
+# Found: a recording written by voyant-api 1.0.1, device SIM-SW, 110 points in the first frame, frames 0.100 s apart (the whole file: 12 frames read), 57784 bytes
 # topic /point_cloud, frame voyant_sensor
 /**:
   ros__parameters:

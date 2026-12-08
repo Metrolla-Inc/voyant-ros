@@ -42,10 +42,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 WORK=$(mktemp -d)
 chmod 0777 "$WORK"
-NAME=voyant-smoke-$$
-FAKE=voyant-smoke-fake-$$
-REF=voyant-smoke-ref-$$
-NET=voyant-smoke-net-$$
+PREFIX=${SMOKE_PREFIX:-voyant-smoke}  # container, network and temporary image names
+NAME=$PREFIX-$$
+FAKE=$PREFIX-fake-$$
+REF=$PREFIX-ref-$$
+NET=$PREFIX-net-$$
 FAILED=0
 HARDENED=(--user 97000:97000 --read-only --tmpfs /tmp --cap-drop ALL
           --security-opt no-new-privileges:true --network host --ipc host)
@@ -182,9 +183,9 @@ mkdir -p "$WORK/released"
     grep '^SHELL ' "$REPO/tests/legacy/Dockerfile-released"
     sed -n '/^ENTRYPOINT /,/^    fi$/p' "$REPO/tests/legacy/Dockerfile-released"
 } > "$WORK/released/Dockerfile"
-docker build -q -t "voyant-smoke-released:$$" "$WORK/released" >/dev/null
-released=$(docker image inspect -f '{{json .Config.Entrypoint}}' "voyant-smoke-released:$$")
-docker rmi "voyant-smoke-released:$$" >/dev/null
+docker build -q -t "$PREFIX-released:$$" "$WORK/released" >/dev/null
+released=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$PREFIX-released:$$")
+docker rmi "$PREFIX-released:$$" >/dev/null
 python3 - "$released" "$REPO/docker/voyant_entrypoint.sh" > "$WORK/released.cmp" <<'EOF'
 import json, sys
 entry = json.loads(sys.argv[1])
@@ -216,12 +217,14 @@ write_vynt() {
         "$IMAGE" "/work/$1/$2.vynt" "/work/$2.ref" "$3" 10 "$4" 2>&1 | tail -1
 }
 # The recordings directory of the contract goldens (tests/regression): the files of
-# tests/fixtures/recordings and synthetic.vynt, 12 frames of 128 points, written here (the
+# tests/fixtures/recordings; synthetic.vynt, 12 frames of 128 points, written here (the
 # regression tier stands a file of the same size in for it, and the recorded answers of
-# voyant_recording_probe for the library: tests/regression/recording_probe.json).
+# voyant_recording_probe for the library: tests/regression/recording_probe.json); and
+# broken.vynt, the .vynt magic followed by 60 zero bytes.
 mkdir -m 0777 "$WORK/fixtures"
 cp "$REPO"/tests/fixtures/recordings/* "$WORK/fixtures/"
 write_vynt fixtures synthetic 12 128
+{ printf 'VYNT'; head -c 60 /dev/zero; } > "$WORK/fixtures/broken.vynt"
 mkdir -m 0755 "$WORK/fixtures/site"
 ln -s ../synthetic.vynt "$WORK/fixtures/site/synthetic-copy.vynt"
 for name in synthetic broken; do
@@ -417,8 +420,8 @@ fi
 echo "== 6. recording playback (RECORDING_FILE): .vynt recordings, no network"
 mkdir -m 0777 "$WORK/rec" "$WORK/state"
 # 10 Hz recordings of 2048 points a frame (1755 of them valid).
-write_vynt rec loop 30   # 3 s
-write_vynt rec once 10   # 1 s
+write_vynt rec loop 30 2048   # 3 s
+write_vynt rec once 10 2048   # 1 s
 expect "the recordings start with the .vynt magic (56 59 4e 54, 'VYNT')" \
     test "$(head -c 4 "$WORK/rec/loop.vynt")$(head -c 4 "$WORK/rec/once.vynt")" = VYNTVYNT
 # Cut short inside the second frame (the start-up check reads it) and inside the last frame.

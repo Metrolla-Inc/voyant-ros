@@ -1,6 +1,6 @@
 {
   "synthetic.vynt": {
-    "bytes": 60000,
+    "bytes": 57784,
     "probe": {"ok": true, "api_version": "1.0.1", "frames_read": 12, "end_of_file": true, "points": 110, "device_id": "SIM-SW", "carries_state": true, "first_stamp_ns": 1700000000000000000, "last_stamp_ns": 1700000001100000000, "period_ns": 100000000}
   },
   "broken.vynt": {

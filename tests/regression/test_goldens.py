@@ -5,9 +5,10 @@ test runs the same cases in the built image and compares them with these files b
 REGEN=1 rewrites them.
 
 Recording cases (recording-*, refused-recording-*) read a recordings directory made as the
-smoke test makes it: the files of tests/fixtures/recordings, and synthetic.vynt (in the smoke test
+smoke test makes it: the files of tests/fixtures/recordings, synthetic.vynt (in the smoke test
 written by voyant-api's recorder, 12 frames of 128 points; here a file of the same size with the
-.vynt magic, since only the magic and the size are read outside the image). Outside the image
+.vynt magic, since only the magic and the size are read outside the image) and broken.vynt (the
+magic and 60 zero bytes). Outside the image
 there is no voyant-api, so the library's part of the start-up check (voyant_recording_probe) is
 stood in for by what the tool printed in the image (recording_probe.json, which the smoke test
 compares with the real tool's answer); in the image the real tool runs, and the output must still
@@ -37,6 +38,7 @@ def recordings_directory(root: Path) -> Path:
     shutil.copytree(FIXTURES, root)
     size = RECORDED["synthetic.vynt"]["bytes"]
     (root / "synthetic.vynt").write_bytes(voyant_env.VYNT_MAGIC + bytes(size - 4))
+    (root / "broken.vynt").write_bytes(voyant_env.VYNT_MAGIC + bytes(60))  # nothing after the magic
     (root / "site").mkdir()
     (root / "site" / "synthetic-copy.vynt").symlink_to("../synthetic.vynt")
     return root

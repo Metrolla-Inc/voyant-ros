@@ -715,8 +715,8 @@ def test_the_probe_and_file_mode_are_built_into_the_image():
 def test_recorded_probe_answers():
     """tests/regression/recording_probe.json: what voyant_recording_probe printed in the image
     for the smoke test's synthetic.vynt (docker/smoke/vynt_writer.cpp: 12 frames of 128 points,
-    18 of them dropped returns, 10 Hz from 1700000000 s) and for tests/fixtures/recordings/
-    broken.vynt. The smoke test compares them with the real tool's answers."""
+    18 of them dropped returns, 10 Hz from 1700000000 s) and for its broken.vynt (the magic and
+    60 zero bytes). The smoke test compares them with the real tool's answers."""
     recorded = json.loads((REPO / "tests" / "regression" / "recording_probe.json").read_text())
     assert set(recorded) == {"synthetic.vynt", "broken.vynt"}
     good = recorded["synthetic.vynt"]["probe"]
@@ -726,6 +726,6 @@ def test_recorded_probe_answers():
                     "period_ns": 100000000}
     assert recorded["synthetic.vynt"]["bytes"] > 12 * 128 * 36  # 36 bytes a point, and the states
     bad = recorded["broken.vynt"]
-    assert bad["bytes"] == (FIXTURES / "broken.vynt").stat().st_size == 64
+    assert bad["bytes"] == 64
     assert bad["probe"]["ok"] is False and bad["probe"]["error"]
-    assert (FIXTURES / "broken.vynt").read_bytes()[:4] == v.VYNT_MAGIC
+    assert sorted(p.name for p in FIXTURES.iterdir()) == ["capture.pcap", "capture.pcapng"]
