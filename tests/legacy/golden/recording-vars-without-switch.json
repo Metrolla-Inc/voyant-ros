@@ -1,0 +1,25 @@
+{
+  "exit": 0,
+  "started": [
+    {
+      "argv": [
+        "ros2",
+        "launch",
+        "voyant_ros",
+        "sensor_driver_minimal_launch.py"
+      ],
+      "env": {
+        "RECORDING_FILE": "/var/lib/metrolla/recordings/east.vynt",
+        "RECORDING_FORMAT": "vynt",
+        "RECORDING_LOOP": "0",
+        "RECORDING_STAMPS": "recorded",
+        "RECORDING_STATE_FILE": "/run/metrolla/recording-state/east.json",
+        "ROS_DISTRO": "jazzy",
+        "SOURCED": "/ros2_ws/install",
+        "VIZ_BRIDGE_ARG": "false"
+      }
+    }
+  ],
+  "stderr": "",
+  "stdout": "VIZ_BRIDGE_ARG value: false\nStarting with minimal sensor driver\n"
+}

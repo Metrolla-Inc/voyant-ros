@@ -7,6 +7,7 @@
 
 #include "voyant_ros/conversion_utils.hpp"
 #include "voyant_ros/msg/voyant_device_metadata.hpp"
+#include "voyant_ros/recording_playback.hpp"
 #include <carbon_client.hpp>
 #include <carbon_config.hpp>
 #include <chrono>
@@ -51,6 +52,12 @@ private:
   void publishPointCloud();
 
   /**
+   * @brief Play the recording named by the recording_file parameter instead of a sensor
+   *        (Metrolla, src/recording_playback.cpp)
+   */
+  void playRecording();
+
+  /**
    * @brief Convert the Voyant frame to a ROS2 message
    *
    * @param frame The Voyant frame
@@ -67,6 +74,9 @@ private:
 
   // Sensor config
   SensorParams config_;
+
+  // Recording playback (Metrolla); recording_.file empty = a live sensor
+  recording::RecordingParams recording_;
 };
 
 } // namespace voyant_ros

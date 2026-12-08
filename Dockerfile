@@ -6,6 +6,8 @@ ARG ROS_DISTRO=jazzy
 FROM ros:${ROS_DISTRO}-ros-core@sha256:d0b8e70ceecc98a1d475c6b9ca96de9c90bf4e91e7163bf4c7543b794ff7d1f2 AS build-env
 # Every LIDAR_MODEL the contract takes (docker/voyant_env.py MODELS), read by metrolla-edge.
 LABEL com.metrolla.driver.models="carbon"
+# The recording formats the contract plays (RECORDING_FORMAT; docker/voyant_env.py RECORDING_FORMATS).
+LABEL com.metrolla.driver.recording="vynt"
 
 # Set shell options for better error handling
 SHELL ["/bin/bash", "-c"]

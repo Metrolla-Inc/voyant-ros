@@ -48,7 +48,7 @@ image tag, and records the digest. Tags are the owner's.
 | Variable | Required | Accepted | Default | Becomes |
 |---|---|---|---|---|
 | `LIDAR_MODEL` | yes | `carbon`; any case, `_`, `-` or space, optional `voyant-` prefix (so metrolla-edge's `voyant-carbon`). The Carbon Dev Kit's names (`meadowlark`, `mdl`, `carbon-dev-kit`, `carbon-devkit`, `dev-kit`, `devkit`) are refused with the reason | - | - (one model) |
-| `SENSOR_IP` | yes | the sensor's IPv4 address | - | `fpga_target_address` `<SENSOR_IP>:1234`: the sensor's register port, where the client writes the push destination, disciplines the clock and sends SDL; also finds `HOST_IP` when that is not set |
+| `SENSOR_IP` | yes; optional with `RECORDING_FILE` (never contacted then) | the sensor's IPv4 address | - | `fpga_target_address` `<SENSOR_IP>:1234`: the sensor's register port, where the client writes the push destination, disciplines the clock and sends SDL; also finds `HOST_IP` when that is not set |
 | `SENSOR_ID` | no | `[a-z][a-z0-9_]{0,30}`, no `__` | none | ROS namespace `/<SENSOR_ID>` (default `/`) |
 | `DATA_PORT` | no | 1024-65535 | `5678` | `binding_address` `0.0.0.0:<port>`: the UDP port the client receives the stream on. The Carbon's own push port is believed to be 5678 (voyant-api's default); another value is unproven on a sensor |
 | `DEVICE_PORT` | no | must be unset | - | refused when set: the sensor's register port is 1234, the sensor's, not a setting |
@@ -59,6 +59,14 @@ image tag, and records the digest. Tags are the owner's.
 | `PUBLISH_SCAN` | no | false values only | false | - (no laser scan output) |
 | `VOYANT_RUN_DIR` | no | absolute path | `/tmp/voyant` | where `params.yaml` is written |
 | `DUAL_LIDAR` | no | false values only (empty = false) | false | - (one container per sensor) |
+| `RECORDING_FILE` | no | an absolute path under `/var/lib/metrolla/recordings/` (letters, digits, `_ . - /`, no `.` or `..` part, at most 255 characters) of a readable regular file: a `.vynt` recording | unset = a live sensor | `recording_file`: the node plays the file and makes no client (see "Recording playback") |
+| `RECORDING_FORMAT` | with `RECORDING_FILE` | `vynt` (any case). `pcap` and `pcapng` are refused by name: the driver has no reader for a capture of the Carbon's UDP stream | - | a check: the file must start with the `.vynt` magic and voyant-api must read its first frames |
+| `RECORDING_LOOP` | no | `1` or `0` | `1` | `recording_loop`: `1` again from the start at the end, for ever; `0` once, then the node stays up, healthy and silent |
+| `RECORDING_STAMPS` | no | `now` or `recorded` (any case) | `now` | `recording_stamps`: `now` = this host's clock, the recorded spacing, never backwards; `recorded` = the frames' own recorded time |
+| `RECORDING_METADATA` | no | must be unset | - | refused when set: a `.vynt` recording needs no side file |
+| `RECORDING_STATE_FILE` | no | `/run/metrolla/recording-state/<name>.json` (name of letters, digits, `_ . -`) in a writable directory | unset = nothing written | `recording_state_file`: the playback state |
+
+The `RECORDING_*` variables other than `RECORDING_FILE` are refused without it.
 
 Fixed in contract mode: `multicast_group` `239.255.48.84` (the vendor's), `stream_transport`
 `unicast` (the sensor sends to this client only; the vendor's default), `observer_only` false (the
@@ -85,6 +93,119 @@ the contract's prefixes is refused with the closest contract name. Other variabl
 Commands with the switch on: none or `run` = run; `check` prints the rendered parameters file and
 the exec line; `check --json` the same as JSON; `selfcheck` checks the contract against the node
 source and binary in the image (run at image build); any other command is refused.
+
+## Recording playback (`RECORDING_FILE`, from v1.0.1-metrolla.3)
+
+Contract mode only. With `RECORDING_FILE` the node plays a **`.vynt` recording** (Voyant's own
+recording format: decoded point-cloud frames with the sensor's state) instead of receiving a
+sensor, and publishes on the same topic, frame, namespace and QoS, with the same point fields, as
+live. Legacy mode passes every `RECORDING_*` variable on untouched, as it does any variable it
+does not know (`tests/legacy/cases/recording-vars-without-switch.env`).
+
+```yaml
+    network_mode: none                       # a recording needs no network (host works too)
+    volumes:
+      - /var/lib/metrolla/recordings:/var/lib/metrolla/recordings:ro
+      - <a writable host or tmpfs directory>:/run/metrolla/recording-state   # only with RECORDING_STATE_FILE
+    environment:
+      METROLLA_DRIVER_CONTRACT: "1"
+      LIDAR_MODEL: carbon
+      SENSOR_ID: east
+      RECORDING_FILE: /var/lib/metrolla/recordings/east.vynt
+      RECORDING_FORMAT: vynt
+      RECORDING_LOOP: "1"                    # default; 0 = play once, then stay up idle
+      RECORDING_STAMPS: now                  # default; or recorded
+      RECORDING_STATE_FILE: /run/metrolla/recording-state/east.json   # optional
+      # every sensor setting (SENSOR_IP, HOST_IP, DATA_PORT, FRAME_ID, POINTCLOUD_TOPIC, TIME_MODE)
+      # may stay as for the live sensor: it renders the same and is not used
+```
+
+- **The same node, the same process.** PID 1 is `voyant_sensor_node`, started with the same
+  command line as live; only its parameters file has four more parameters (`recording_file`,
+  `recording_loop`, `recording_stamps`, `recording_state_file`; all off by default, and never
+  rendered for a live sensor, whose parameters file is byte for byte what it was). A healthcheck
+  that looks for the node process works unchanged.
+- **No sensor contact.** With `recording_file` set the node never makes a `CarbonClient`
+  (`src/sensor_driver.cpp`: `initialize()`, the only place one is made, is skipped): no socket on
+  `DATA_PORT`, nothing sent to `SENSOR_IP:1234`, no multicast join. `SENSOR_IP` is optional and
+  `HOST_IP` is not looked up (live asks the system for the route to the sensor; a recording does
+  not). The smoke test runs it with `--network none` and finds no socket on UDP 5678 or 1234 and no
+  TCP socket.
+- **A recording replays exactly as live.** Every setting the live contract renders is rendered
+  identically with a recording (the parity test in `tests/unit/test_recording.py` renders both
+  for the same sensor and compares every parameter, the topic, the frame and the exec line). The
+  only other differences, both in parameters the node does not read with a recording:
+  `interface_address` is `0.0.0.0` when `HOST_IP` is unset, and `fpga_target_address` is
+  voyant-api's default when `SENSOR_IP` is unset.
+- **The same conversion.** The frames come from voyant-api's `VoyantPlayback` (linked already, for
+  the converters; on arm64 Metrolla's wrapper over Voyant's aarch64 core, `voyant-sdk-shim/`) and
+  go through the code a live frame goes through (`convertFrameToPointCloud2`,
+  `deviceMetadataFromFrame`) to the same publishers. Dropped returns stored in a recording (one
+  made in the client's diagnostic mode) are left out, as live leaves them out. The latched device
+  metadata is published as live; its `recording_api_version` names the voyant-api that wrote the
+  file (empty for a live sensor), as `voyant_bin_to_mcap` sets it. A recording rebuilt from a bag
+  (`voyant_mcap_to_bin`) carries no sensor state: its metadata has the device id only.
+- **Pacing.** Clouds come out at the recording's own rate: each frame is due at its recorded
+  distance (the frames' own start times) from the first frame of the play, on the host's steady
+  clock, so the rate does not drift with the time a frame takes to read. voyant-api's own pacing
+  (`VoyantPlayback`'s rate) is not used: it sleeps inside the read for the whole gap to the next
+  frame, where a stop signal would have to wait. A recorded gap of more than 1 s (a paused
+  recorder) is not waited out, and a play that falls more than 0.5 s behind (a slow disk) carries
+  on from "now" instead of sending a burst. At the end of the file the first frame follows one
+  frame period after the last.
+- **Stamps** (`RECORDING_STAMPS`; `TIME_MODE` is still checked and rendered as for live, but with
+  a recording the stamps follow this variable). `now`: the host's clock at the first frame of each
+  play plus the frame's recorded distance from it, so the recorded spacing to the nanosecond, on
+  the host's time; never earlier than or equal to the stamp before it, also across the loop seam;
+  brought back to the host's clock if that is stepped. `recorded`: the frame's own recorded start
+  time (each loop goes back in time; what `TIME_MODE` `sensor` gives live). Per-point
+  `timestamp_nsecs` are offsets from the frame's start in both. `frame_index` is the recorded
+  device counter (it repeats with each loop).
+- **Start-up check** (before the node starts, and in `check` / `check --json`, whose JSON has a
+  `recording` object: `file`, `format`, `loop`, `stamps`, `state_file`, `found`,
+  `sensor_contacted: false`; `null` for a live sensor). Refused, one line naming the variable,
+  exit 1: a path outside `/var/lib/metrolla/recordings/`; a missing or unreadable file, a
+  directory, a link out of the directory; a file that does not start with the `.vynt` magic, the
+  four bytes `56 59 4E 54` (`VYNT`) (a pcap, pcapng or MCAP file is named as such); and any file
+  voyant-api itself does not play: `voyant_recording_probe` (`src/recording_probe.cpp`, in the
+  image) opens the file with `VoyantPlayback`, as the node will, and reads its first 20 frames.
+  The refusal carries the library's own words, so a recording made before voyant-api 1.0 (`.bin`)
+  is refused with Voyant's conversion command (`voyant_recording_migrate --input FILE`, which is
+  in the image: `docker run --rm --entrypoint voyant_recording_migrate -v ... IMAGE --input ...`),
+  and a recording that holds no frame is refused too. voyant-api does not document the `.vynt`
+  format, so nothing but the magic is read by the script; `found` reports what the library read
+  (the writing API version, the device id, the points of the first frame, the frame period).
+  A `.vynt` file has no ports: `DATA_PORT` is not used.
+- **What is not checked at start-up:** the frames after the 20th. A recording that is cut short
+  further in plays up to the cut, then the node ends with an error (exit 1, logged `Fatal`), as
+  for any read error; it does not publish a damaged frame.
+- **End and loop.** `RECORDING_LOOP=1`: voyant-api rewinds the file at its end and counts the
+  complete plays. `RECORDING_LOOP=0`: at the end the node logs once `recording ended (played
+  once)`, writes the `ended` state and **stays up** publishing nothing (if it exited, a restart
+  policy would play the file again); `docker stop` ends it with exit 0.
+- **Playback state** (`RECORDING_STATE_FILE`): `{"state": "playing"|"ended", "loops_done": N,
+  "started_at": "<RFC 3339 UTC>", "ended_at": "<only when ended>"}`, written atomically (a
+  temporary file in the same directory, fsync, rename): by the contract script before the node
+  starts (`playing`, 0; it refuses to start if it cannot write it), by the node after each
+  complete play (at most once a second) and once at the end of a single play (`ended`, 1). A
+  write that fails later is reported once and does not stop playback.
+- **Stopping.** SIGTERM and SIGINT end the node with exit 0 within about 50 ms, while playing and
+  while idle after a single play.
+
+How to get a recording that plays: record the live sensor with voyant-api's recorder
+(`VoyantRecorder`: Voyant's `voyant_recorder_basic` / `recorder_example.py` in voyant-sdk), which
+writes `.vynt`; or convert a ROS bag of this driver's point cloud and device metadata topics with
+`voyant_mcap_to_bin` (in the image; README, "Converting between `.vynt` recordings and ROS2
+bags"); convert a pre-1.0 `.bin` recording once with `voyant_recording_migrate`. Voyant publishes
+two sample recordings of a Carbon with voyant-sdk v1.0.0 (`people_walking-v1_0_0.vynt`,
+`car_parking-v1_0_0.vynt`); TESTING.md has the bench run with one of them.
+
+**Not played: a capture (`pcap`, `pcapng`) of the sensor's UDP stream.** There is no pcap reader
+in the driver or in voyant-api: the `CarbonClient` has no entry point that takes datagrams, it
+only reads its own UDP socket (`carbon_client_ffi.hpp`), and what it receives is the sensor's raw
+peak stream, which only the client turns into points. `RECORDING_FORMAT` `pcap` and `pcapng` are
+refused by name. Such a capture cannot be made with tcpdump into something this image plays;
+record `.vynt` instead.
 
 ## How it runs
 
