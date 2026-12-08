@@ -1,0 +1,83 @@
+exit: 0
+--- stdout
+{
+  "model": {
+    "key": "carbon",
+    "label": "Voyant Carbon (voyant-api 1.0.1, firmware FPGA v1.5.6 / MCU v4.1.0)"
+  },
+  "sensor_ip": null,
+  "data_port": 5678,
+  "multicast_group": "239.255.48.84",
+  "interface_address": "0.0.0.0",
+  "interface_from": "HOST_IP unset: no route is looked up for a recording; not read",
+  "sensor_register_address": "192.168.1.128:1234",
+  "topic": "/point_cloud",
+  "metadata_topic": "/device_metadata",
+  "frame_id": "voyant_sensor",
+  "time_mode": "sensor",
+  "params_file": "/tmp/voyant/params.yaml",
+  "parameters": {
+    "binding_address": "0.0.0.0:5678",
+    "multicast_group": "239.255.48.84",
+    "interface_address": "0.0.0.0",
+    "fpga_target_address": "192.168.1.128:1234",
+    "stream_transport": "unicast",
+    "observer_only": false,
+    "diagnostic_mode": false,
+    "timestamp_mode": 0,
+    "frame_id": "voyant_sensor",
+    "recording_file": "/var/lib/metrolla/recordings/synthetic.vynt",
+    "recording_loop": true,
+    "recording_stamps": "now"
+  },
+  "recording": {
+    "file": "/var/lib/metrolla/recordings/synthetic.vynt",
+    "format": "vynt",
+    "loop": true,
+    "stamps": "now",
+    "state_file": null,
+    "found": {
+      "bytes": 60000,
+      "magic": "VYNT",
+      "library_check": true,
+      "written_by_api": "1.0.1",
+      "frames_read": 12,
+      "whole_file_read": true,
+      "points_in_first_frame": 110,
+      "device_id": "SIM-SW",
+      "carries_sensor_state": true,
+      "first_frame_time": "1700000000.000000000",
+      "frame_period_s": 0.1
+    },
+    "sensor_contacted": false
+  },
+  "argv": [
+    "/ros2_ws/install/voyant_ros/lib/voyant_ros/voyant_sensor_node",
+    "--ros-args",
+    "-r",
+    "point_cloud:=point_cloud",
+    "--params-file",
+    "/tmp/voyant/params.yaml"
+  ],
+  "sources": {
+    "DATA_PORT": "default",
+    "DEVICE_PORT": "default",
+    "FRAME_ID": "default",
+    "HOST_IP": "default",
+    "LIDAR_MODEL": "env",
+    "POINTCLOUD_TOPIC": "default",
+    "PUBLISH_SCAN": "default",
+    "RECORDING_FILE": "env",
+    "RECORDING_FORMAT": "env",
+    "RECORDING_LOOP": "default",
+    "RECORDING_METADATA": "default",
+    "RECORDING_STAMPS": "default",
+    "RECORDING_STATE_FILE": "default",
+    "SENSOR_ID": "default",
+    "SENSOR_IP": "default",
+    "TIME_MODE": "default",
+    "VOYANT_RUN_DIR": "default"
+  },
+  "params_yaml": "# Rendered from the environment by the voyant-driver image entrypoint; do not edit.\n# LIDAR_MODEL carbon = Voyant Carbon (voyant-api 1.0.1, firmware FPGA v1.5.6 / MCU v4.1.0); RECORDING_FILE /var/lib/metrolla/recordings/synthetic.vynt (vynt, in a loop): the node plays the file and contacts no sensor (no client, no socket; the client's parameters below are rendered as for the live sensor and not read)\n# TIME_MODE sensor: the sensor's frame time (its clock disciplined to the host's); with a recording the stamps follow RECORDING_STAMPS\n# RECORDING_STAMPS now: clouds are stamped with this host's clock, keeping the recorded spacing, never going backwards\n# RECORDING_STATE_FILE unset: no state file\n# Found: a recording written by voyant-api 1.0.1, device SIM-SW, 110 points in the first frame, frames 0.100 s apart (the whole file: 12 frames read), 60000 bytes\n# topic /point_cloud, frame voyant_sensor\n/**:\n  ros__parameters:\n    binding_address: \"0.0.0.0:5678\"  # DATA_PORT on every address\n    multicast_group: \"239.255.48.84\"  # the vendor's default group\n    interface_address: \"0.0.0.0\"  # the host's address on the sensor network (HOST_IP unset: no route is looked up for a recording; not read)\n    fpga_target_address: \"192.168.1.128:1234\"  # SENSOR_IP unset: voyant-api's default, not contacted (a recording)\n    stream_transport: \"unicast\"  # the sensor sends to this client only (the vendor's default)\n    observer_only: false  # this driver is the sensor's one primary client (it configures the sensor and its clock)\n    diagnostic_mode: false  # valid points only, as the vendor's default\n    timestamp_mode: 0  # TIME_MODE sensor: the sensor's frame time (TIME_FROM_SENSOR)\n    frame_id: \"voyant_sensor\"  # FRAME_ID\n    recording_file: \"/var/lib/metrolla/recordings/synthetic.vynt\"  # RECORDING_FILE: played instead of a sensor (no client, no socket)\n    recording_loop: true  # RECORDING_LOOP 1: again from the start at the end\n    recording_stamps: \"now\"  # RECORDING_STAMPS now: this host's clock, the recorded spacing\n"
+}
+--- stderr

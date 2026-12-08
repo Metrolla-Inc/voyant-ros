@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+voyant-driver: refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/capture.pcap' is not a .vynt recording: the file is a pcap capture, a .vynt file starts with 56594e54 ('VYNT'); accepted: a .vynt recording written by voyant-api 1.0 or later (a recording made before voyant-api 1.0 (.bin) must be converted once with Voyant's voyant_recording_migrate --input FILE, which is in this image)

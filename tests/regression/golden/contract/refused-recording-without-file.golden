@@ -1,0 +1,7 @@
+exit: 1
+--- stdout
+--- stderr
+voyant-driver: refusing to start: RECORDING_FORMAT='vynt' is set without RECORDING_FILE; accepted: unset, or together with RECORDING_FILE
+voyant-driver: refusing to start: RECORDING_LOOP='1' is set without RECORDING_FILE; accepted: unset, or together with RECORDING_FILE
+voyant-driver: refusing to start: RECORDING_STAMPS='now' is set without RECORDING_FILE; accepted: unset, or together with RECORDING_FILE
+voyant-driver: refusing to start: RECORDING_STATE_FILE='/run/metrolla/recording-state/east.json' is set without RECORDING_FILE; accepted: unset, or together with RECORDING_FILE

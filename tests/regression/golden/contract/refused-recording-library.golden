@@ -1,0 +1,4 @@
+exit: 1
+--- stdout
+--- stderr
+voyant-driver: refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/broken.vynt' cannot be played: voyant-api says: UNKNOWN UNTIL THE FIRST IMAGE RUN; accepted: a .vynt recording written by voyant-api 1.0 or later, holding point-cloud frames (a recording made before voyant-api 1.0 (.bin) must be converted once with Voyant's voyant_recording_migrate --input FILE, which is in this image)

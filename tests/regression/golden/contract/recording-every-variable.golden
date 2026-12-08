@@ -1,0 +1,26 @@
+exit: 0
+--- stdout
+# Rendered from the environment by the voyant-driver image entrypoint; do not edit.
+# LIDAR_MODEL carbon = Voyant Carbon (voyant-api 1.0.1, firmware FPGA v1.5.6 / MCU v4.1.0); RECORDING_FILE /var/lib/metrolla/recordings/synthetic.vynt (vynt, played once, then the node stays up and publishes nothing): the node plays the file and contacts no sensor (no client, no socket; the client's parameters below are rendered as for the live sensor and not read)
+# TIME_MODE host: the host's ROS clock when the node publishes; with a recording the stamps follow RECORDING_STAMPS
+# RECORDING_STAMPS recorded: clouds carry the frames' own recorded time (each loop goes back in time)
+# RECORDING_STATE_FILE /run/metrolla/recording-state/dock_2.json: playback state (playing/ended, loops_done) written there
+# Found: a recording written by voyant-api 1.0.1, device SIM-SW, 110 points in the first frame, frames 0.100 s apart (the whole file: 12 frames read), 60000 bytes
+# topic /site/dock/points, frame dock_lidar
+/**:
+  ros__parameters:
+    binding_address: "0.0.0.0:5700"  # DATA_PORT on every address
+    multicast_group: "239.255.48.84"  # the vendor's default group
+    interface_address: "10.20.0.100"  # the host's address on the sensor network (HOST_IP)
+    fpga_target_address: "10.20.0.20:1234"  # SENSOR_IP: the sensor's register port (push destination, clock, SDL)
+    stream_transport: "unicast"  # the sensor sends to this client only (the vendor's default)
+    observer_only: false  # this driver is the sensor's one primary client (it configures the sensor and its clock)
+    diagnostic_mode: false  # valid points only, as the vendor's default
+    timestamp_mode: 1  # TIME_MODE host: the ROS clock (TIME_FROM_ROS)
+    frame_id: "dock_lidar"  # FRAME_ID
+    recording_file: "/var/lib/metrolla/recordings/synthetic.vynt"  # RECORDING_FILE: played instead of a sensor (no client, no socket)
+    recording_loop: false  # RECORDING_LOOP 0: once, then the node stays up and publishes nothing
+    recording_stamps: "recorded"  # RECORDING_STAMPS recorded: the frames' own recorded time
+    recording_state_file: "/run/metrolla/recording-state/dock_2.json"  # RECORDING_STATE_FILE: playback state (playing/ended, loops_done)
+# exec: /ros2_ws/install/voyant_ros/lib/voyant_ros/voyant_sensor_node --ros-args -r __ns:=/dock_2 -r point_cloud:=/site/dock/points --params-file /tmp/run/voyant/params.yaml
+--- stderr
