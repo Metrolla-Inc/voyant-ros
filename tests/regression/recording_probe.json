@@ -5,6 +5,6 @@
   },
   "broken.vynt": {
     "bytes": 64,
-    "probe": {"ok": false, "error": "\"/var/lib/metrolla/recordings/broken.vynt\" declares a 0-byte file header — corrupt or truncated"}
+    "probe": {"ok": false, "error": "\"/var/lib/metrolla/recordings/broken.vynt\" declares a 0-byte file header \u2014 corrupt or truncated"}
   }
 }
