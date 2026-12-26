@@ -27,6 +27,7 @@ exit: 0
     "timestamp_mode": 1,
     "frame_id": "dock_lidar"
   },
+  "recording": null,
   "argv": [
     "/ros2_ws/install/voyant_ros/lib/voyant_ros/voyant_sensor_node",
     "--ros-args",
@@ -45,6 +46,12 @@ exit: 0
     "LIDAR_MODEL": "env",
     "POINTCLOUD_TOPIC": "env",
     "PUBLISH_SCAN": "env",
+    "RECORDING_FILE": "default",
+    "RECORDING_FORMAT": "default",
+    "RECORDING_LOOP": "default",
+    "RECORDING_METADATA": "default",
+    "RECORDING_STAMPS": "default",
+    "RECORDING_STATE_FILE": "default",
     "SENSOR_ID": "env",
     "SENSOR_IP": "env",
     "TIME_MODE": "env",

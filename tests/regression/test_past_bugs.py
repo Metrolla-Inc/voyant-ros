@@ -210,3 +210,123 @@ def test_node_sets_the_sensor_address(text, fixed):
     good = ('declare_parameter<std::string>("fpga_target_address"' in text and
             ".setFpgaTargetAddr(config_.fpga_target_address)" in text)
     assert good is fixed
+
+
+# ---------------------------------------------------------------------------------------------
+# Recording playback (RECORDING_FILE, v1.0.1-metrolla.3). Not past bugs of this image, but the
+# ones recording playback had in the other driver images, each pinned here before it can happen.
+# ---------------------------------------------------------------------------------------------
+MAIN_BEFORE_RECORDING = "233208924b3236bf2e5e3ec5b25c395a68271483"  # main, v1.0.1-metrolla.2 + #9
+GOLDEN = REPO / "tests" / "regression" / "golden" / "contract"
+LIVE_ACCEPTED = ("minimal", "every-variable", "generator-handoff", "relative-topic")
+
+
+# 11. A live sensor renders exactly what it rendered before recording playback: the parameters
+#     file and the exec line of every accepted live case are main's, byte for byte.
+@pytest.mark.parametrize("case", LIVE_ACCEPTED)
+def test_live_render_is_unchanged_by_recording_playback(case):
+    path = f"tests/regression/golden/contract/{case}.golden"
+    assert current(path) == at(MAIN_BEFORE_RECORDING, path)
+
+
+#     `check --json` gained a "recording" object (null for a live sensor) and the RECORDING_*
+#     entries of "sources"; everything else is main's.
+@pytest.mark.parametrize("case", LIVE_ACCEPTED)
+def test_live_json_only_gained_the_recording_object(case):
+    import json
+    path = f"tests/regression/golden/contract/{case}.json.golden"
+
+    def document(text: str) -> dict:
+        head, _, rest = text.partition("--- stdout\n")
+        assert head == "exit: 0\n"
+        return json.loads(rest.partition("--- stderr\n")[0])
+
+    now, before = document(current(path)), document(at(MAIN_BEFORE_RECORDING, path))
+    assert now.pop("recording") is None and "recording" not in before
+    gained = {k: now["sources"].pop(k) for k in list(now["sources"]) if k.startswith("RECORDING_")}
+    assert gained == dict.fromkeys(("RECORDING_FILE", "RECORDING_FORMAT", "RECORDING_LOOP",
+                                    "RECORDING_METADATA", "RECORDING_STAMPS",
+                                    "RECORDING_STATE_FILE"), "default")
+    assert now == before
+
+
+# 12. A recording replays exactly as live (owner ruling): recording-every-variable.env is
+#     every-variable.env plus a recording; every parameter line of the live render is in the
+#     recording render unchanged, in the same order, and the exec line is the same.
+def test_recording_golden_holds_every_live_setting():
+    live = (GOLDEN / "every-variable.golden").read_text().splitlines()
+    recording = (GOLDEN / "recording-every-variable.golden").read_text().splitlines()
+    live_params = [line for line in live if line.startswith("    ")]
+    recording_params = [line for line in recording if line.startswith("    ")]
+    assert len(live_params) == 9
+    assert recording_params[:9] == live_params
+    assert [line.split(":")[0].strip() for line in recording_params[9:]] == [
+        "recording_file", "recording_loop", "recording_stamps", "recording_state_file"]
+    assert [line for line in live if line.startswith("# exec: ")] == \
+        [line for line in recording if line.startswith("# exec: ")]
+    assert [line for line in live if line.startswith("# topic ")] == \
+        [line for line in recording if line.startswith("# topic ")]
+
+
+# 13. The legacy image never plays a recording: without the switch the RECORDING_* variables are
+#     passed on untouched, as any variable it does not know, and the released command runs
+#     (tests/legacy/cases/recording-vars-without-switch.env; golden from the released command).
+def test_legacy_passes_recording_variables_through():
+    import json
+    record = json.loads((REPO / "tests/legacy/golden/recording-vars-without-switch.json").read_text())
+    (started,) = record["started"]
+    assert started["argv"] == ["ros2", "launch", "voyant_ros", "sensor_driver_minimal_launch.py"]
+    assert {k: v for k, v in started["env"].items() if k.startswith("RECORDING_")} == {
+        "RECORDING_FILE": "/var/lib/metrolla/recordings/east.vynt", "RECORDING_FORMAT": "vynt",
+        "RECORDING_LOOP": "0", "RECORDING_STAMPS": "recorded",
+        "RECORDING_STATE_FILE": "/run/metrolla/recording-state/east.json"}
+    assert record["exit"] == 0 and record["stderr"] == ""
+    # ... and the vendor's parameters file, which legacy mode reads, sets none of them.
+    assert "recording" not in current("config/sensor_params.yaml")
+    assert "recording" not in current("launch/sensor_driver_minimal_launch.py")
+
+
+# 14. The driver never starts on a file it cannot read (a node that starts and publishes nothing
+#     looks healthy): every refused recording case exits 1 before the node is exec'd, with
+#     nothing written.
+@pytest.mark.parametrize("case", sorted(
+    p.stem for p in (REPO / "tests/regression/cases").glob("refused-recording-*.env")))
+def test_driver_never_starts_on_a_refused_recording(case, monkeypatch, tmp_path):
+    import contextlib
+    import io
+    import sys
+    sys.path.insert(0, str(REPO / "tests" / "regression"))
+    import test_goldens
+    import voyant_env
+    env = {"METROLLA_DRIVER_CONTRACT": "1"}
+    for line in (REPO / "tests/regression/cases" / f"{case}.env").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            key, _, value = line.partition("=")
+            env[key] = value
+    env["VOYANT_RUN_DIR"] = str(tmp_path / "run")
+    root = test_goldens.recordings_directory(tmp_path / "recordings")
+    state = tmp_path / "state"
+    state.mkdir()
+    started = []
+    monkeypatch.setattr(voyant_env, "RECORDINGS_FS_ROOT", str(root) + "/")
+    monkeypatch.setattr(voyant_env, "STATE_FS_ROOT", str(state) + "/")
+    monkeypatch.setattr(voyant_env, "run_probe", test_goldens.recorded_probe)
+    monkeypatch.setattr(voyant_env.os, "execve", lambda *args: started.append(args))
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = voyant_env.main(["run"], env)
+    assert code == 1 and started == []
+    assert "refusing to start: " in err.getvalue()
+    assert list(state.iterdir()) == [] and not (tmp_path / "run").exists()
+
+
+# 15. A single play must not end the container (a restart policy would play the file again, as
+#     the Hesai vendor node did at the end of a pcap): after the end the node waits for a stop
+#     signal. And the node is the vendor's for a live sensor: Voyant's v1.0.1 has no file mode.
+def test_single_play_does_not_exit():
+    playback = current("src/recording_playback.cpp")
+    end = playback[playback.index("state.ended(1);"):]
+    assert re.search(r"while\(!stopRequested\(\)\)\s*\{\s*std::this_thread::sleep_for", end)
+    assert "exit(" not in playback and "rclcpp::shutdown" not in playback
+    assert "recording_file" not in at(VENDOR_V101, "src/sensor_driver.cpp")
+    assert 'declare_parameter<std::string>("recording_file", "")' in current("src/sensor_driver.cpp")

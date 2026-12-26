@@ -1,0 +1,19 @@
+exit: 1
+--- stdout
+{
+  "refused": [
+    "RECORDING_FILE='/data/east.vynt' is not a file path this image reads; accepted: a path under /var/lib/metrolla/recordings/ of letters, digits, '_', '.', '-' and '/', without '.' or '..' components, for example /var/lib/metrolla/recordings/east.vynt",
+    "RECORDING_FORMAT='mf4' is not a recording format this image reads; accepted: vynt (Voyant's own recording format, written by voyant-api 1.0 or later)",
+    "RECORDING_LOOP='yes' is not 1 or 0; accepted: 1 (play the file in a loop, the default) or 0 (play it once; the driver then stays up and publishes nothing)",
+    "RECORDING_STAMPS='host' is not now or recorded; accepted: now (clouds stamped with this host's clock, keeping the recorded spacing; the default) or recorded (the frames' own recorded time)",
+    "RECORDING_METADATA='/var/lib/metrolla/recordings/east.json' is not supported by this image; accepted: unset. A .vynt recording holds the decoded points and the sensor's state, so the driver needs no side file",
+    "RECORDING_STATE_FILE='/tmp/east.json' is not a state file path this image writes; accepted: /run/metrolla/recording-state/<name>.json, the name of letters, digits, '_', '.' and '-' (no directories), for example /run/metrolla/recording-state/east.json"
+  ]
+}
+--- stderr
+voyant-driver: refusing to start: RECORDING_FILE='/data/east.vynt' is not a file path this image reads; accepted: a path under /var/lib/metrolla/recordings/ of letters, digits, '_', '.', '-' and '/', without '.' or '..' components, for example /var/lib/metrolla/recordings/east.vynt
+voyant-driver: refusing to start: RECORDING_FORMAT='mf4' is not a recording format this image reads; accepted: vynt (Voyant's own recording format, written by voyant-api 1.0 or later)
+voyant-driver: refusing to start: RECORDING_LOOP='yes' is not 1 or 0; accepted: 1 (play the file in a loop, the default) or 0 (play it once; the driver then stays up and publishes nothing)
+voyant-driver: refusing to start: RECORDING_STAMPS='host' is not now or recorded; accepted: now (clouds stamped with this host's clock, keeping the recorded spacing; the default) or recorded (the frames' own recorded time)
+voyant-driver: refusing to start: RECORDING_METADATA='/var/lib/metrolla/recordings/east.json' is not supported by this image; accepted: unset. A .vynt recording holds the decoded points and the sensor's state, so the driver needs no side file
+voyant-driver: refusing to start: RECORDING_STATE_FILE='/tmp/east.json' is not a state file path this image writes; accepted: /run/metrolla/recording-state/<name>.json, the name of letters, digits, '_', '.' and '-' (no directories), for example /run/metrolla/recording-state/east.json

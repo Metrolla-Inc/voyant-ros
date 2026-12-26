@@ -360,7 +360,10 @@ def driver_source() -> str:
 
 
 def test_contract_matches_the_driver_source():
-    assert v.declared_parameters(driver_source()) == {
+    declared = v.declared_parameters(driver_source())
+    # The recording parameters (off by default, set only with RECORDING_FILE) are checked in
+    # tests/unit/test_recording.py.
+    assert {k: t for k, t in declared.items() if k not in v.RECORDING_PARAMETERS} == {
         "binding_address": "string", "multicast_group": "string", "interface_address": "string",
         "fpga_target_address": "string", "stream_transport": "string", "observer_only": "bool",
         "diagnostic_mode": "bool", "timestamp_mode": "int", "frame_id": "string"}
@@ -450,6 +453,10 @@ def test_selfcheck(monkeypatch, tmp_path):
     node.chmod(0o755)
     monkeypatch.setattr(v, "DRIVER_SOURCE", str(REPO / "src" / "sensor_driver.cpp"))
     monkeypatch.setattr(v, "DRIVER_NODE", str(node))
+    probe = tmp_path / "voyant_recording_probe"  # answers as the tool does for a missing file
+    probe.write_text("#!/bin/sh\necho '{\"ok\": false, \"error\": \"No such file\"}'\nexit 1\n")
+    probe.chmod(0o755)
+    monkeypatch.setattr(v, "PROBE_TOOL", str(probe))
     code, out, err = run(["selfcheck"], {})
     assert code == 0 and "selfcheck ok" in out
     node.unlink()

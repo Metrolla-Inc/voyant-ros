@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+{
+  "refused": [
+    "RECORDING_FORMAT is not set; accepted with RECORDING_FILE: vynt"
+  ]
+}
+--- stderr
+voyant-driver: refusing to start: RECORDING_FORMAT is not set; accepted with RECORDING_FILE: vynt

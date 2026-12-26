@@ -1,0 +1,9 @@
+exit: 1
+--- stdout
+{
+  "refused": [
+    "RECORDING_FORMAT='pcapng' is not supported by this image: the driver has no reader for a capture of the Carbon's UDP stream (voyant-api's client takes its data from its own socket only); record with Voyant's recorder instead, which writes .vynt; accepted: vynt"
+  ]
+}
+--- stderr
+voyant-driver: refusing to start: RECORDING_FORMAT='pcapng' is not supported by this image: the driver has no reader for a capture of the Carbon's UDP stream (voyant-api's client takes its data from its own socket only); record with Voyant's recorder instead, which writes .vynt; accepted: vynt
