@@ -25,7 +25,10 @@ in the vendor's files.
   - Start-up check, also in `check` / `check --json` (new `recording` object): path rules, the
     `.vynt` magic (`56 59 4E 54`), and voyant-api reading the first frames
     (`voyant_recording_probe`, new in the image); a recording made before voyant-api 1.0 is
-    refused with Voyant's conversion command.
+    refused with Voyant's conversion command. The library's refusal is passed on in its own
+    words, UTF-8 intact.
+  - A recording cut short plays its whole frames only, as voyant-api 1.0.1 reads it (its
+    "ends mid-entry" warning in the log); it is not refused.
   - Real-time pacing by the frames' own start times.
 - Image label `com.metrolla.driver.recording="vynt"`.
 

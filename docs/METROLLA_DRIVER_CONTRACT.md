@@ -176,9 +176,14 @@ does not know (`tests/legacy/cases/recording-vars-without-switch.env`).
   format, so nothing but the magic is read by the script; `found` reports what the library read
   (the writing API version, the device id, the points of the first frame, the frame period).
   A `.vynt` file has no ports: `DATA_PORT` is not used.
-- **What is not checked at start-up:** the frames after the 20th. A recording that is cut short
-  further in plays up to the cut, then the node ends with an error (exit 1, logged `Fatal`), as
-  for any read error; it does not publish a damaged frame.
+- **What is not checked at start-up:** the frames after the 20th. A read error further in ends
+  the node with an error (exit 1, logged `Fatal`); it does not publish a damaged frame.
+- **A recording cut short** (a writer that crashed, a full disk) is not refused: voyant-api 1.0.1
+  reads it up to the last whole frame, leaves the cut one out and says so in the log (`Recording
+  ends mid-entry (writer crashed or the disk filled) — playing back the complete entries only`),
+  on amd64 and arm64 alike. The start-up check passes it, and the node plays the whole frames,
+  looped or once, as for a complete file. The smoke test plays a file cut inside its second frame
+  (1 frame) and one cut inside its last (29 of 30).
 - **End and loop.** `RECORDING_LOOP=1`: voyant-api rewinds the file at its end and counts the
   complete plays. `RECORDING_LOOP=0`: at the end the node logs once `recording ended (played
   once)`, writes the `ended` state and **stays up** publishing nothing (if it exited, a restart

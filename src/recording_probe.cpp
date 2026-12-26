@@ -25,25 +25,86 @@
 
 namespace
 {
+// The length of the well-formed UTF-8 sequence that starts at text[i] (RFC 3629: no overlong
+// form, no surrogate, nothing above U+10FFFF), or 0 where the bytes there are not one.
+size_t utf8Length(const std::string &text, size_t i)
+{
+  const auto byte = [&text](size_t k) { return static_cast<unsigned char>(text[k]); };
+  const unsigned char lead = byte(i);
+  size_t length = 0;
+  unsigned char low = 0x80; // the range of the second byte
+  unsigned char high = 0xbf;
+  if(lead >= 0xc2 && lead <= 0xdf)
+  {
+    length = 2;
+  }
+  else if(lead >= 0xe0 && lead <= 0xef)
+  {
+    length = 3;
+    low = lead == 0xe0 ? 0xa0 : low;
+    high = lead == 0xed ? 0x9f : high;
+  }
+  else if(lead >= 0xf0 && lead <= 0xf4)
+  {
+    length = 4;
+    low = lead == 0xf0 ? 0x90 : low;
+    high = lead == 0xf4 ? 0x8f : high;
+  }
+  else
+  {
+    return 0;
+  }
+  if(i + length > text.size() || byte(i + 1) < low || byte(i + 1) > high)
+  {
+    return 0;
+  }
+  for(size_t k = 2; k < length; ++k)
+  {
+    if(byte(i + k) < 0x80 || byte(i + k) > 0xbf)
+    {
+      return 0;
+    }
+  }
+  return length;
+}
+
+// text as a JSON string. voyant-api's messages are UTF-8 (one has an em dash): a well-formed
+// UTF-8 sequence is copied as it is, so the reader gets the character itself (escaping each of
+// its bytes as \u00XX gave three wrong characters); any other byte from 0x80 up becomes U+FFFD,
+// so the line is always valid UTF-8 and JSON, whatever a message holds.
 std::string jsonString(const std::string &text)
 {
   std::string out = "\"";
-  for(const unsigned char c : text)
+  for(size_t i = 0; i < text.size();)
   {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
     if(c == '"' || c == '\\')
     {
       out += '\\';
       out += static_cast<char>(c);
+      ++i;
     }
-    else if(c < 0x20 || c >= 0x7f)
+    else if(c < 0x20 || c == 0x7f)
     {
       char escaped[8];
       std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
       out += escaped;
+      ++i;
+    }
+    else if(c < 0x80)
+    {
+      out += static_cast<char>(c);
+      ++i;
+    }
+    else if(const size_t length = utf8Length(text, i))
+    {
+      out.append(text, i, length);
+      i += length;
     }
     else
     {
-      out += static_cast<char>(c);
+      out += "\\ufffd";
+      ++i;
     }
   }
   return out + "\"";

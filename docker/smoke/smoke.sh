@@ -32,7 +32,8 @@
 #      now: host-clock stamps that never go backwards across the loop seam, recorded: the frames'
 #      own times; the state file counts the loops; RECORDING_LOOP=0 ends with state "ended", one
 #      log line, no more clouds and the container still running; docker stop exits 0; a file the
-#      library cannot read is refused (exit 1) before the node starts.
+#      library cannot read is refused (exit 1) before the node starts; a recording cut short (a
+#      writer that crashed, a full disk) plays its whole frames only, as voyant-api reads it.
 #
 # SMOKE_RECORDING_ONLY=1 runs only the parts that need no simulated sensor (1, 4 and 6).
 set -euo pipefail
@@ -424,16 +425,21 @@ write_vynt rec loop 30 2048   # 3 s
 write_vynt rec once 10 2048   # 1 s
 expect "the recordings start with the .vynt magic (56 59 4e 54, 'VYNT')" \
     test "$(head -c 4 "$WORK/rec/loop.vynt")$(head -c 4 "$WORK/rec/once.vynt")" = VYNTVYNT
-# Cut short inside the second frame (the start-up check reads it) and inside the last frame.
+# Cut short inside the second frame and inside the last frame. voyant-api 1.0.1 writes 40 bytes
+# before the first frame and 73,932 bytes a frame of 2048 points (loop.vynt: 30 frames, 2,218,000
+# bytes), so cut-early.vynt holds 1 whole frame and cut-late.vynt 29.
 head -c 100000 "$WORK/rec/loop.vynt" > "$WORK/rec/cut-early.vynt"
 head -c $(($(wc -c < "$WORK/rec/loop.vynt") - 30000)) "$WORK/rec/loop.vynt" > "$WORK/rec/cut-late.vynt"
 cp "$REPO/tests/fixtures/recordings/capture.pcap" "$WORK/rec/capture.pcap"
 chmod 0644 "$WORK/rec/cut-early.vynt" "$WORK/rec/cut-late.vynt" "$WORK/rec/capture.pcap"
 
 # The product's restrictions, and no network at all: the driver must not need a sensor.
-NONET=(--network none --ipc host --user 97000:97000 --read-only --tmpfs /tmp --cap-drop ALL
-       --security-opt no-new-privileges:true -e ROS_LOCALHOST_ONLY=1
-       -v "$WORK/rec:/var/lib/metrolla/recordings:ro" -v "$WORK/state:/run/metrolla/recording-state")
+# NONET_NO_STATE leaves the state directory out, for a run that mounts its own there (Docker
+# refuses two mounts on one path with exit 125).
+NONET_NO_STATE=(--network none --ipc host --user 97000:97000 --read-only --tmpfs /tmp --cap-drop ALL
+                --security-opt no-new-privileges:true -e ROS_LOCALHOST_ONLY=1
+                -v "$WORK/rec:/var/lib/metrolla/recordings:ro")
+NONET=("${NONET_NO_STATE[@]}" -v "$WORK/state:/run/metrolla/recording-state")
 REC=$NAME-rec
 # rec_start NAME [-e ...]: play /var/lib/metrolla/recordings/NAME.vynt as sensor "east".
 rec_start() {
@@ -563,7 +569,7 @@ rec_refused() {  # LABEL FILE FORMAT PATTERN
     set -e
     if [[ $code -eq 124 ]]; then
         echo "$1: still running after 120 s; its output so far:"
-        tail -20 "$WORK/$1.out" "$WORK/$1.err" || true
+        tail -n 20 "$WORK/$1.out" "$WORK/$1.err" || true
         docker rm -f "$ref" >/dev/null 2>&1 || true
     fi
     cat "$WORK/$1.err"
@@ -572,10 +578,9 @@ rec_refused() {  # LABEL FILE FORMAT PATTERN
 }
 rec_refused not-vynt capture.pcap vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/capture.pcap' is not a .vynt recording: the file is a pcap capture"
 rec_refused pcap-format capture.pcap pcap "refusing to start: RECORDING_FORMAT='pcap' is not supported by this image: .*accepted: vynt"
-rec_refused cut-early cut-early.vynt vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/cut-early.vynt' cannot be played: voyant-api says: "
 rec_refused missing nothing.vynt vynt "refusing to start: RECORDING_FILE='/var/lib/metrolla/recordings/nothing.vynt' does not exist"
 set +e
-docker run --rm "${NONET[@]}" --read-only -v "$WORK/rec:/run/metrolla/recording-state:ro" \
+docker run --rm "${NONET_NO_STATE[@]}" -v "$WORK/rec:/run/metrolla/recording-state:ro" \
     -e METROLLA_DRIVER_CONTRACT=1 -e LIDAR_MODEL=carbon -e RECORDING_FORMAT=vynt \
     -e RECORDING_FILE=/var/lib/metrolla/recordings/loop.vynt \
     -e RECORDING_STATE_FILE=/run/metrolla/recording-state/east.json "$IMAGE" > "$WORK/ro-state.out" 2>&1
@@ -584,17 +589,25 @@ set -e
 expect "a state directory that cannot be written: refused, exit 1 (got $code), the node not started" \
     bash -c "[[ $code -eq 1 ]] && grep -q \"refusing to start: RECORDING_STATE_FILE='/run/metrolla/recording-state/east.json' cannot be written\" '$WORK/ro-state.out' && ! grep -q 'Playing recording' '$WORK/ro-state.out'"
 
-# 6e. A recording cut short where the start-up check does not look (inside its last frame): the
-# node plays what is whole and ends with an error (exit 1), it does not hang or publish garbage.
-rec_start cut-late
-set +e
-timeout 60 docker wait "$REC" > "$WORK/cut-late.wait" 2>&1
-set -e
-docker logs "$REC" > "$WORK/cut-late.log" 2>&1 || true
-tail -3 "$WORK/cut-late.log"
-expect "a recording cut inside its last frame: the node exits 1 with the read error" \
-    bash -c "test \"\$(docker inspect -f '{{.State.Running}}/{{.State.ExitCode}}' '$REC')\" = false/1 && grep -q 'error reading recording_file /var/lib/metrolla/recordings/cut-late.vynt' '$WORK/cut-late.log'"
-docker rm -f "$REC" >/dev/null
+# 6e. Recordings cut short (a writer that crashed, a full disk). voyant-api 1.0.1 does not refuse
+# them: it warns "Recording ends mid-entry ... playing back the complete entries only" and plays the
+# whole frames, on amd64 and arm64 alike. So the start-up check passes them and the node publishes
+# the whole frames only, never the cut one. Played once, so the count is exact.
+rec_cut() {  # NAME WHOLE-FRAMES
+    rec_start "$1" -e RECORDING_LOOP=0 -e "RECORDING_STATE_FILE=/run/metrolla/recording-state/$1.json"
+    for _ in $(seq 1 60); do
+        grep -qs '"ended"' "$WORK/state/$1.json" && break
+        sleep 1
+    done
+    sleep 1  # the node logs its end lines just after it writes the ended state
+    docker logs "$REC" > "$WORK/$1.log" 2>&1 || true
+    tail -n 4 "$WORK/$1.log"
+    expect "$1: voyant-api's warning, the $2 whole frame(s) published once, the node up and idle" \
+        bash -c "grep -q 'Recording ends mid-entry' '$WORK/$1.log' && grep -qx 'recording ended (played once)' '$WORK/$1.log' && grep -qF '[+] $2 frames published; staying up and idle' '$WORK/$1.log' && test \"\$(docker inspect -f '{{.State.Running}}' '$REC')\" = true"
+    docker rm -f "$REC" >/dev/null
+}
+rec_cut cut-early 1
+rec_cut cut-late 29
 
 if [[ $FAILED -ne 0 ]]; then
     for log in rec-loop rec-once; do
